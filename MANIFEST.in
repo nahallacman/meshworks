@@ -1,0 +1,2 @@
+include README.md LICENSE NOTICE.md SECURITY.md CHANGELOG.md
+recursive-include src/meshworks/data *.json

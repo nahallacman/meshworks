@@ -1,0 +1,17 @@
+# Never commit secret keys, .env files, or local runtime caches
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+dist/
+scratch/
+.ai/local/
+*.log
+*.pid

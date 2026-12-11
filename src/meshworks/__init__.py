@@ -1,0 +1,215 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Meshworks v2 AI / Agent Execution Interface (``meshworks``)."""
+
+from __future__ import annotations
+
+from meshworks.airgap import (
+    DEFAULT_AIRGAP_ALLOWED_HOSTS,
+    FORBIDDEN_TELEMETRY_PACKAGES,
+    AirGapViolationError,
+    enforce_airgap_socket_trap,
+    normalize_package_name,
+    scan_lockfile_for_telemetry_or_unhashed,
+    scan_static_ui_bundle_for_external_urls,
+)
+from meshworks.archetype_priors import (
+    DEFAULT_TASK_ARCHETYPES,
+    EVALUATION_TIER_SWEEP,
+    STANDALONE_TRAINING_CURRICULUM,
+    SYNTHETIC_BASELINE_ARCHETYPES,
+)
+from meshworks.cast import (
+    CAST_ENVELOPE_SCHEMA,
+    SPINOFF_BATCH_SCHEMA,
+    cast_task,
+    execute_cast,
+    list_predumped_harnesses,
+    resolve_predumped_bundle_dir,
+    select_predumped_anchor,
+    spin_off_tasks,
+    validate_cast_target,
+)
+from meshworks.cost_selector import (
+    boundary_reachable,
+    build_npu_micro_task_bundle,
+    compute_effective_request_cost,
+    select_min_request_cost_model,
+    wilson_score_lower_bound,
+)
+from meshworks.decision_tree import (
+    extract_task_parameters,
+    load_predumped_decision_tree,
+    rank_diagnostic_options,
+    route_predumped_decision_tree,
+)
+from meshworks.eval_harness import (
+    DEFAULT_EVAL_SCENARIOS,
+    DEFAULT_EVAL_TIERS,
+    load_default_eval_scenarios,
+    run_constrained_agent_eval,
+)
+from meshworks.golf import (
+    DEFAULT_GOLF_COURSE_HOLES,
+    OperationalGolfScoreTracker,
+    evaluate_guessing_golf_score,
+    run_operational_golf_course_benchmark,
+    score_golf,
+    score_per_request_golf,
+)
+from meshworks.graph import KnowledgeGraph, build_ecosystem_knowledge_graph
+from meshworks.graph_slicer import build_graph_brief, get_node_slice, get_project_slice
+from meshworks.models import (
+    CAST_MODELS_SCHEMA,
+    SUPPORTED_BILLING_MODES,
+    SUPPORTED_NETWORK_ZONES,
+    list_cast_model_profiles,
+    load_cast_models_registry,
+    resolve_cast_model_profile,
+    resolve_external_brain_data_dir,
+    resolve_predumped_bundle_path,
+)
+from meshworks.platform import (
+    PlatformAdapter,
+    PosixPlatformAdapter,
+    WindowsPlatformAdapter,
+    get_platform_adapter,
+    platform_adapter_override,
+)
+from meshworks.preflight import check_endpoint_reachability, parse_preflight_hosts
+from meshworks.prompt_packer import (
+    build_anchor_harness,
+    build_tailored_cast_harness,
+    estimate_tokens,
+)
+from meshworks.providers import (
+    MAX_CAST_RESPONSE_BYTES,
+    SUPPORTED_CAST_PROVIDERS,
+    DeterministicCutoffAdapter,
+    GeminiAdapter,
+    OllamaAdapter,
+    OpenAICompatibleAdapter,
+    ProviderAdapter,
+    build_provider_request_payload,
+    get_provider_adapter,
+    is_external_cloud_provider,
+)
+from meshworks.security import (
+    BLOCKED_METADATA_HOSTS,
+    MLS_EXTERNAL_CLOUD_CLAMP_RANK,
+    SAFE_TARGET_RE,
+    assert_resolved_endpoint_safe,
+    dominates_classification,
+    fingerprint_credential_zero_knowledge,
+    is_blocked_ssrf_ip,
+    is_local_cast_endpoint,
+    is_private_or_loopback_ip,
+    is_valid_host,
+    resolve_within_bundle,
+    validate_endpoint_url,
+)
+from meshworks.trainer import (
+    KnowledgeGraphModelTrainer,
+    recommend_tier_for_archetype,
+    train_case,
+    train_per_request_archetypes,
+)
+from meshworks.triage import resolve_incident_triage
+from meshworks.workflow import extract_clean_yaml_block, run_workflow
+
+
+__version__ = "2.0.0"
+
+__all__ = [
+    "AirGapViolationError",
+    "BLOCKED_METADATA_HOSTS",
+    "CAST_ENVELOPE_SCHEMA",
+    "CAST_MODELS_SCHEMA",
+    "DEFAULT_AIRGAP_ALLOWED_HOSTS",
+    "DEFAULT_EVAL_SCENARIOS",
+    "DEFAULT_EVAL_TIERS",
+    "DEFAULT_GOLF_COURSE_HOLES",
+    "DEFAULT_TASK_ARCHETYPES",
+    "DeterministicCutoffAdapter",
+    "EVALUATION_TIER_SWEEP",
+    "FORBIDDEN_TELEMETRY_PACKAGES",
+    "GeminiAdapter",
+    "KnowledgeGraph",
+    "KnowledgeGraphModelTrainer",
+    "MAX_CAST_RESPONSE_BYTES",
+    "MLS_EXTERNAL_CLOUD_CLAMP_RANK",
+    "OllamaAdapter",
+    "OpenAICompatibleAdapter",
+    "OperationalGolfScoreTracker",
+    "PlatformAdapter",
+    "PosixPlatformAdapter",
+    "ProviderAdapter",
+    "SAFE_TARGET_RE",
+    "SPINOFF_BATCH_SCHEMA",
+    "STANDALONE_TRAINING_CURRICULUM",
+    "SUPPORTED_BILLING_MODES",
+    "SUPPORTED_CAST_PROVIDERS",
+    "SUPPORTED_NETWORK_ZONES",
+    "SYNTHETIC_BASELINE_ARCHETYPES",
+    "WindowsPlatformAdapter",
+    "__version__",
+    "assert_resolved_endpoint_safe",
+    "boundary_reachable",
+    "build_anchor_harness",
+    "build_ecosystem_knowledge_graph",
+    "build_graph_brief",
+    "build_npu_micro_task_bundle",
+    "build_provider_request_payload",
+    "build_tailored_cast_harness",
+    "cast_task",
+    "check_endpoint_reachability",
+    "compute_effective_request_cost",
+    "dominates_classification",
+    "enforce_airgap_socket_trap",
+    "estimate_tokens",
+    "evaluate_guessing_golf_score",
+    "execute_cast",
+    "extract_clean_yaml_block",
+    "extract_task_parameters",
+    "fingerprint_credential_zero_knowledge",
+    "get_node_slice",
+    "get_platform_adapter",
+    "get_project_slice",
+    "get_provider_adapter",
+    "is_blocked_ssrf_ip",
+    "is_external_cloud_provider",
+    "is_local_cast_endpoint",
+    "is_private_or_loopback_ip",
+    "is_valid_host",
+    "list_cast_model_profiles",
+    "list_predumped_harnesses",
+    "load_cast_models_registry",
+    "load_default_eval_scenarios",
+    "load_predumped_decision_tree",
+    "normalize_package_name",
+    "parse_preflight_hosts",
+    "platform_adapter_override",
+    "rank_diagnostic_options",
+    "recommend_tier_for_archetype",
+    "resolve_cast_model_profile",
+    "resolve_external_brain_data_dir",
+    "resolve_incident_triage",
+    "resolve_predumped_bundle_dir",
+    "resolve_predumped_bundle_path",
+    "resolve_within_bundle",
+    "route_predumped_decision_tree",
+    "run_constrained_agent_eval",
+    "run_operational_golf_course_benchmark",
+    "run_workflow",
+    "scan_lockfile_for_telemetry_or_unhashed",
+    "scan_static_ui_bundle_for_external_urls",
+    "score_golf",
+    "score_per_request_golf",
+    "select_min_request_cost_model",
+    "select_predumped_anchor",
+    "spin_off_tasks",
+    "train_case",
+    "train_per_request_archetypes",
+    "validate_cast_target",
+    "validate_endpoint_url",
+    "wilson_score_lower_bound",
+]

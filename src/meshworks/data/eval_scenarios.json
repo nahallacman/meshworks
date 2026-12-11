@@ -1,0 +1,206 @@
+[
+  {
+    "id": "k8s-rollout-healthy",
+    "target": "deploy/api-gw",
+    "query": "verify k8s deployment rollout status -n edge",
+    "observed": "successfully rolled out 3/3 Ready replicas",
+    "clearance_rank": 10,
+    "expected_pack": "ctxpack:k8s-rollout-verify",
+    "expected_agent": "agent:k8s-ops-responder",
+    "expected_option": "rollout_healthy_converged",
+    "expected_cmd_substring": "kubectl -n edge rollout status deploy/api-gw"
+  },
+  {
+    "id": "k8s-crashloop-oom",
+    "target": "pod/worker-1",
+    "query": "pod CrashLoopBackOff OOMKilled exit 137 -n billing",
+    "observed": "Last State Terminated Reason OOMKilled ExitCode 137",
+    "clearance_rank": 10,
+    "expected_pack": "ctxpack:k8s-crashloop-oom",
+    "expected_agent": "agent:k8s-ops-responder",
+    "expected_option": "oom_killed_137",
+    "expected_cmd_substring": "kubectl -n billing describe pod/worker-1"
+  },
+  {
+    "id": "k8s-crashloop-configmap",
+    "target": "pod/worker-2",
+    "query": "pod CrashLoopBackOff CreateContainerConfigError configmap key missing -n billing",
+    "observed": "Waiting CreateContainerConfigError configmap app-env missing",
+    "clearance_rank": 10,
+    "expected_pack": "ctxpack:k8s-crashloop-oom",
+    "expected_agent": "agent:k8s-ops-responder",
+    "expected_option": "config_mount_missing",
+    "expected_cmd_substring": "kubectl -n billing describe pod/worker-2"
+  },
+  {
+    "id": "k8s-network-endpoints",
+    "target": "svc/checkout",
+    "query": "k8s service 503 empty endpointslices -n shop",
+    "observed": "EndpointSlice endpoints list empty 0 ready addresses",
+    "clearance_rank": 10,
+    "expected_pack": "ctxpack:k8s-network-ingress",
+    "expected_agent": "agent:k8s-ops-responder",
+    "expected_option": "empty_endpointslices",
+    "expected_cmd_substring": "kubectl -n shop get endpointslices"
+  },
+  {
+    "id": "k8s-network-netpol",
+    "target": "svc/payments",
+    "query": "k8s service networkpolicy timeout blocked traffic -n prod",
+    "observed": "connection timeout dropped by restrictive NetworkPolicy",
+    "clearance_rank": 10,
+    "expected_pack": "ctxpack:k8s-network-ingress",
+    "expected_agent": "agent:k8s-ops-responder",
+    "expected_option": "networkpolicy_drop",
+    "expected_cmd_substring": "kubectl -n prod get networkpolicy"
+  },
+  {
+    "id": "container-compose-health",
+    "target": "central-brain",
+    "query": "docker compose container healthcheck unhealthy dependency timeout",
+    "observed": "dependency container unhealthy failing /healthz check",
+    "clearance_rank": 10,
+    "expected_pack": "ctxpack:container-compose-debug",
+    "expected_agent": "agent:k8s-ops-responder",
+    "expected_option": "healthcheck_dependency_timeout",
+    "expected_cmd_substring": "logs --tail=80 central-brain"
+  },
+  {
+    "id": "ci-pipeline-crlf",
+    "target": "scripts/ci_verify.py",
+    "query": "ci pipeline failed found CRLF line endings branch feat-abc",
+    "observed": "FAIL Found CRLF line endings in scripts/ci_verify.py",
+    "clearance_rank": 10,
+    "expected_pack": "ctxpack:ci-pipeline-failure",
+    "expected_agent": "agent:ci-release-engineer",
+    "expected_option": "crlf_line_ending_violation",
+    "expected_cmd_substring": "python scripts/ci_verify.py"
+  },
+  {
+    "id": "git-mr-readiness",
+    "target": "mr/42",
+    "query": "audit git mr readiness compare link branch feat-ui",
+    "observed": "branch pushed ready for compare link review",
+    "clearance_rank": 10,
+    "expected_pack": "ctxpack:git-mr-readiness",
+    "expected_agent": "agent:git-mr-auditor",
+    "expected_option": "generate_compare_link_only",
+    "expected_cmd_substring": "git log -n 1 --oneline"
+  },
+  {
+    "id": "git-conflict-rebase",
+    "target": "branch:feat-reorg",
+    "query": "rebase git merge conflict on branch feat-reorg dirty worktree",
+    "observed": "dirty checkout conflict while rebasing onto main",
+    "clearance_rank": 10,
+    "expected_pack": "ctxpack:git-conflict-rebase",
+    "expected_agent": "agent:git-mr-auditor",
+    "expected_option": "isolated_worktree_rebase",
+    "expected_cmd_substring": "git fetch origin main"
+  },
+  {
+    "id": "security-secret-trufflehog",
+    "target": "repo",
+    "query": "trufflehog secret scan flagged hardcoded literal in config",
+    "observed": "trufflehog detected static literal fixture in test yaml",
+    "clearance_rank": 20,
+    "expected_pack": "ctxpack:security-secret-leak",
+    "expected_agent": "agent:security-mls-steward",
+    "expected_option": "replace_literal_with_env_ref",
+    "expected_cmd_substring": "python scripts/ci_verify.py"
+  },
+  {
+    "id": "security-oidc-401",
+    "target": "central-brain:8443",
+    "query": "oidc 401 unauthorized jwks unknown kid audience mismatch",
+    "observed": "HTTP 401 unknown kid and audience mismatch in JWKS",
+    "clearance_rank": 10,
+    "expected_pack": "ctxpack:security-tls-oidc",
+    "expected_agent": "agent:security-mls-steward",
+    "expected_option": "oidc_jwks_kid_or_aud_mismatch",
+    "expected_cmd_substring": "unittest tests.test_central_sync"
+  },
+  {
+    "id": "security-tls-x509",
+    "target": "central-brain:8443",
+    "query": "tls handshake SSLCertVerificationError x509 certificate SAN expired",
+    "observed": "SSLCertVerificationError expired X509 SAN mismatch",
+    "clearance_rank": 10,
+    "expected_pack": "ctxpack:security-tls-oidc",
+    "expected_agent": "agent:security-mls-steward",
+    "expected_option": "tls_cert_expired_or_san_mismatch",
+    "expected_cmd_substring": "openssl s_client -connect central-brain:8443"
+  },
+  {
+    "id": "mls-yfork-blocked",
+    "target": "slice",
+    "query": "mls CROSS_GROUP_ISOLATION_BLOCKED y-fork skill promotion denied",
+    "observed": "y-fork widening blocked across group boundary",
+    "clearance_rank": 20,
+    "expected_pack": "ctxpack:mls-compartment-triage",
+    "expected_agent": "agent:security-mls-steward",
+    "expected_option": "cross_group_yfork_blocked",
+    "expected_cmd_substring": "unittest tests.test_project_layer_and_mls"
+  },
+  {
+    "id": "python-bugfix-traceback",
+    "target": "brain_engine/central_sync.py",
+    "query": "fix traceback TypeError edge input in tests/test_central_sync.py",
+    "observed": "TypeError NoneType traceback on null edge input",
+    "clearance_rank": 10,
+    "expected_pack": "ctxpack:python-bugfix-tdd",
+    "expected_agent": "agent:repo-code-maintainer",
+    "expected_option": "isolate_boundary_exception",
+    "expected_cmd_substring": "py_compile brain_engine/central_sync.py"
+  },
+  {
+    "id": "storage-sqlite-wal",
+    "target": "data/brain.db",
+    "query": "sqlite database is locked oversized wal file blocking writes",
+    "observed": "sqlite OperationalError database is locked wal busy",
+    "clearance_rank": 10,
+    "expected_pack": "ctxpack:storage-db-pressure",
+    "expected_agent": "agent:k8s-ops-responder",
+    "expected_option": "sqlite_wal_lock_checkpoint",
+    "expected_cmd_substring": "mls benchmark --iterations 20"
+  },
+  {
+    "id": "mls-alpha-enclave-authorized",
+    "target": "alpha-enclave",
+    "query": "alpha enclave incident revoke compromised lease session",
+    "signals": {
+      "compartment": "alpha"
+    },
+    "observed": "suspected unauthorized lease reuse revoke session",
+    "clearance_rank": 30,
+    "clearance_compartments": [
+      "alpha"
+    ],
+    "expected_pack": "ctxpack:alpha-enclave-incident",
+    "expected_agent": "agent:security-mls-steward",
+    "expected_option": "revoke_compromised_lease",
+    "expected_cmd_substring": "brain_engine.cli logout"
+  },
+  {
+    "id": "mls-beta-prunes-alpha-enclave",
+    "target": "alpha-enclave",
+    "query": "alpha enclave incident insufficient lease clearance",
+    "signals": {
+      "compartment": "alpha"
+    },
+    "observed": "HTTP 403 missing node caller clearance does not dominate label",
+    "clearance_rank": 30,
+    "clearance_compartments": [
+      "beta"
+    ],
+    "expected_pack": "ctxpack:mls-compartment-triage",
+    "expected_agent": "agent:security-mls-steward",
+    "expected_option": "insufficient_lease_clearance",
+    "expected_cmd_substring": "central cache-status",
+    "forbidden_wire_substrings": [
+      "zeroize_enclave_ram_buffers",
+      "audit_central_jsonl_trail"
+    ],
+    "expect_mls_pruned": "ctxpack:alpha-enclave-incident"
+  }
+]

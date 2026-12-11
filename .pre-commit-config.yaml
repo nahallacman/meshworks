@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+# Pre-commit guardrails for Meshworks (100% OSS-clean, zero third-party Python deps)
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.21.2
+    hooks:
+      - id: gitleaks
+
+  - repo: local
+    hooks:
+      - id: rfc3986-git-url-credential-guard
+        name: Pure-Python RFC-3986 Git-URL Credential Guard
+        entry: python3 scripts/check_git_url_credentials.py
+        language: system
+        types: [text]

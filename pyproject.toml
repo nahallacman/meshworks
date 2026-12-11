@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: Apache-2.0
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "meshworks"
+version = "2.0.0"
+description = "Meshworks AI interface for knowledge graph slicing, playbook triage, and workflow scoring"
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "Apache-2.0"}
+keywords = ["air-gap", "mls", "security", "knowledge-graph", "triage", "agents", "stdlib"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/nahallacman/meshworks"
+Repository = "https://github.com/nahallacman/meshworks"
+Issues = "https://github.com/nahallacman/meshworks/issues"
+Changelog = "https://github.com/nahallacman/meshworks/blob/main/CHANGELOG.md"
+
+[project.scripts]
+meshworks-triage = "meshworks.triage:main"
+meshworks-workflow = "meshworks.workflow:main"
+meshworks-graph = "meshworks.graph:main"
+meshworks-cast = "meshworks.cast:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["meshworks*"]
+
+[tool.setuptools.package-data]
+meshworks = ["data/*.json"]
