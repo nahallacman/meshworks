@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 from copy import deepcopy
-import json
 import os
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
@@ -30,6 +29,8 @@ from meshworks.providers import (
 from meshworks.security import (
     MLS_EXTERNAL_CLOUD_CLAMP_RANK,
     fingerprint_credential_zero_knowledge,
+    read_bounded_json_file,
+    resolve_within_bundle,
     validate_classification_rank,
     validate_endpoint_url,
 )
@@ -44,8 +45,7 @@ def _merge_config_file(cfg: Dict[str, Any], path: Path, required: bool = False) 
         if required:
             raise FileNotFoundError(f"Cast models config file not found: {path}")
         return
-    with open(path, "r", encoding="utf-8") as handle:
-        overlay = json.load(handle)
+    overlay = read_bounded_json_file(path)
     if not isinstance(overlay, dict):
         raise ValueError(f"Invalid JSON object in cast models config: {path}")
 
@@ -127,7 +127,10 @@ def load_cast_models_registry(
     cfg = deepcopy(BUILTIN_CAST_MODELS)
 
     effective_bundle = Path(bundle_dir) if bundle_dir is not None else resolve_predumped_bundle_path(environ=env_map)
-    _merge_config_file(cfg, effective_bundle / "cast-models.json", required=False)
+    bundle_models_path = effective_bundle / "cast-models.json"
+    if bundle_models_path.is_symlink() or bundle_models_path.exists():
+        bundle_models_path = resolve_within_bundle(effective_bundle, bundle_models_path)
+    _merge_config_file(cfg, bundle_models_path, required=False)
 
     env_cfg = str(env_map.get("MESHWORKS_CAST_MODELS_CONFIG") or "").strip()
     if env_cfg:

@@ -5,9 +5,12 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from copy import deepcopy
+import http.client
 import json
+import math
 import os
 from pathlib import Path
+import socket
 import ssl
 import time
 from typing import Any, Dict, List, Mapping, Optional, Tuple
@@ -17,10 +20,12 @@ import urllib.request
 
 from meshworks.golf import score_golf
 from meshworks.security import (
-    MLS_EXTERNAL_CLOUD_CLAMP_RANK,
     assert_resolved_endpoint_safe,
+    is_blocked_ssrf_ip,
     is_local_cast_endpoint,
     is_loopback_host,
+    redact_sensitive_text,
+    resolve_envelope_cloud_clamping,
     validate_endpoint_url,
 )
 
@@ -36,11 +41,78 @@ SUPPORTED_CAST_PROVIDERS: Tuple[str, ...] = (
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Fail closed on HTTP redirects when calling cast provider endpoints."""
+    """Fail closed on HTTP 3xx redirects (including 308) when calling cast provider endpoints."""
+
+    def _block_redirect(self, req: Any, fp: Any, code: int, msg: str, headers: Any) -> Any:
+        del req, fp, msg, headers
+        raise PermissionError(f"HTTP redirects are forbidden for cast provider endpoints (HTTP {code})")
 
     def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
         del req, fp, msg, headers, newurl
         raise PermissionError(f"HTTP redirects are forbidden for cast provider endpoints (HTTP {code})")
+
+    http_error_301 = _block_redirect
+    http_error_302 = _block_redirect
+    http_error_303 = _block_redirect
+    http_error_307 = _block_redirect
+    http_error_308 = _block_redirect
+
+
+def _validate_header_secret(secret: str) -> str:
+    """Reject CR, LF, NUL, or control characters in outbound credential headers without echoing secrets."""
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in secret):
+        raise ValueError("Invalid control characters in provider credential header")
+    return secret
+
+
+def _build_pinned_handlers(
+    ep_host: str,
+    resolved_addrs: List[Any],
+    ssl_ctx: ssl.SSLContext,
+) -> List[Any]:
+    """Build urllib HTTP/HTTPS handlers pinned to validated IPs to prevent DNS-rebinding TOCTOU."""
+    target_host = ep_host.strip().lower().strip("[]").rstrip(".")
+    default_timeout = getattr(socket, "_GLOBAL_DEFAULT_TIMEOUT", None)
+
+    def _pinned_create_connection(
+        address: Tuple[str, int],
+        timeout: Any = default_timeout,
+        source_address: Any = None,
+    ) -> socket.socket:
+        req_host, req_port = address
+        norm_req = str(req_host or "").strip().lower().strip("[]").rstrip(".")
+        if norm_req == target_host:
+            last_exc: Optional[OSError] = None
+            for ip_addr in resolved_addrs:
+                try:
+                    return socket.create_connection((str(ip_addr), req_port), timeout, source_address)
+                except OSError as exc:
+                    last_exc = exc
+            if last_exc is not None:
+                raise last_exc
+        if is_blocked_ssrf_ip(norm_req):
+            raise ValueError(f"Blocked SSRF address during HTTP connect: '{req_host}'")
+        return socket.create_connection(address, timeout, source_address)
+
+    class _PinnedHTTPConn(http.client.HTTPConnection):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self._create_connection = _pinned_create_connection
+
+    class _PinnedHTTPSConn(http.client.HTTPSConnection):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self._create_connection = _pinned_create_connection
+
+    class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+        def http_open(self, req: urllib.request.Request) -> Any:
+            return self.do_open(_PinnedHTTPConn, req)
+
+    class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+        def https_open(self, req: urllib.request.Request) -> Any:
+            return self.do_open(_PinnedHTTPSConn, req, context=self._context)
+
+    return [_PinnedHTTPHandler(), _PinnedHTTPSHandler(context=ssl_ctx)]
 
 
 def build_cast_ssl_context(
@@ -94,7 +166,7 @@ class ProviderAdapter(ABC):
         env_name = str(credential_env or "").strip() or (self.default_credential_env or "")
         secret = str(api_key if api_key is not None else (env_map.get(env_name) if env_name else "") or "").strip()
         if secret:
-            headers["Authorization"] = f"Bearer {secret}"
+            headers["Authorization"] = f"Bearer {_validate_header_secret(secret)}"
         return headers
 
     @abstractmethod
@@ -126,13 +198,18 @@ class ProviderAdapter(ABC):
     ) -> Dict[str, Any]:
         """Execute a pre-bound cast envelope over hardened HTTP with MLS, SSRF, and response-cap guards."""
         started = time.perf_counter()
+        eff_timeout = float(timeout_s)
+        if not math.isfinite(eff_timeout) or eff_timeout <= 0.0:
+            raise ValueError(f"timeout_s must be a finite positive number, got {timeout_s!r}")
         env_map = environ if environ is not None else dict(os.environ)
         out = deepcopy(dict(envelope))
         endpoint = validate_endpoint_url(str(out.get("provider_endpoint") or self.default_endpoint))
-        sec = out.get("security_posture") if isinstance(out.get("security_posture"), dict) else {}
-        rank = int(sec.get("classification_rank") or 0)
-        cloud_clamped = bool(sec.get("external_cloud_clamped")) or rank >= MLS_EXTERNAL_CLOUD_CLAMP_RANK
+        rank, cloud_clamped, allowed_provs = resolve_envelope_cloud_clamping(out)
 
+        if allowed_provs is not None and self.provider_id not in allowed_provs:
+            raise PermissionError(
+                f"Cast provider '{self.provider_id}' is not permitted by envelope allowed_providers"
+            )
         if cloud_clamped and self.is_external_cloud(endpoint, environ=env_map):
             raise PermissionError(
                 f"MLS execution airlock blocked: rank {rank} cast cannot execute against external cloud endpoint '{endpoint}'"
@@ -148,7 +225,7 @@ class ProviderAdapter(ABC):
             credential_env=out.get("credential_env"),
         )
         parsed_ep = urlparse(endpoint)
-        ep_host = (parsed_ep.hostname or "").strip().lower().strip("[]")
+        ep_host = (parsed_ep.hostname or "").strip().lower().strip("[]").rstrip(".")
         has_auth_header = "Authorization" in headers or "x-goog-api-key" in headers
         # Never transmit API keys or bearer tokens over plaintext HTTP beyond loopback.
         if has_auth_header and parsed_ep.scheme.lower() == "http" and not is_loopback_host(ep_host):
@@ -156,11 +233,19 @@ class ProviderAdapter(ABC):
                 "Refusing to send provider credentials over plaintext HTTP to a non-loopback host"
             )
 
-        assert_resolved_endpoint_safe(endpoint, require_private_or_loopback=cloud_clamped)
+        resolved_addrs = assert_resolved_endpoint_safe(endpoint, require_private_or_loopback=cloud_clamped)
+        # Re-verify plaintext HTTP credential block after DNS resolution in case hostname resolves off-loopback.
+        if (
+            has_auth_header
+            and parsed_ep.scheme.lower() == "http"
+            and not all(addr.is_loopback for addr in resolved_addrs)
+        ):
+            raise PermissionError(
+                "Refusing to send provider credentials over plaintext HTTP to a non-loopback resolved IP"
+            )
         ssl_ctx = build_cast_ssl_context(ca_bundle=ca_bundle, env_map=env_map)
         handlers: List[Any] = [
-            urllib.request.HTTPHandler(),
-            urllib.request.HTTPSHandler(context=ssl_ctx),
+            *_build_pinned_handlers(ep_host, resolved_addrs, ssl_ctx),
             _NoRedirectHandler(),
         ]
         # Bypass ambient HTTP_PROXY for loopback and MLS-clamped private endpoints so traffic never leaks via proxies.
@@ -168,14 +253,20 @@ class ProviderAdapter(ABC):
             handlers.insert(0, urllib.request.ProxyHandler({}))
         opener = urllib.request.build_opener(*handlers)
         req = urllib.request.Request(endpoint, data=body_bytes, headers=headers, method="POST")
+        active_secrets = [
+            headers[k][7:] if k == "Authorization" and headers[k].startswith("Bearer ") else headers[k]
+            for k in ("Authorization", "x-goog-api-key")
+            if k in headers
+        ]
         try:
-            with opener.open(req, timeout=float(timeout_s)) as resp:
+            with opener.open(req, timeout=eff_timeout) as resp:
                 http_status = int(getattr(resp, "status", 200))
                 raw_bytes = resp.read(MAX_CAST_RESPONSE_BYTES + 1)
             if len(raw_bytes) > MAX_CAST_RESPONSE_BYTES:
                 raise ValueError(f"Cast provider response exceeded {MAX_CAST_RESPONSE_BYTES} byte limit")
         except urllib.error.HTTPError as exc:
-            err_preview = exc.read(1024).decode("utf-8", errors="replace")[:300]
+            raw_err = exc.read(1024).decode("utf-8", errors="replace")
+            err_preview = redact_sensitive_text(raw_err, extra_secrets=active_secrets)[:300]
             raise RuntimeError(
                 f"Cast provider '{self.provider_id}' returned HTTP {exc.code} from {endpoint}: {err_preview}"
             ) from exc
@@ -312,7 +403,7 @@ class GeminiAdapter(ProviderAdapter):
         env_name = str(credential_env or "").strip() or "GEMINI_API_KEY"
         secret = str(api_key if api_key is not None else env_map.get(env_name) or "").strip()
         if secret:
-            headers["x-goog-api-key"] = secret
+            headers["x-goog-api-key"] = _validate_header_secret(secret)
         return headers
 
     def build_request(

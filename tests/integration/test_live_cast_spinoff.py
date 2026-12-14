@@ -213,6 +213,8 @@ class LiveCastSpinOffIntegrationTests(unittest.TestCase):
                             [
                                 "--execute",
                                 "--max-workers", "4",
+                                "--rank", "30",
+                                "--compartments", "project:demo",
                                 "--spin-task", "svc-a::co-policy::check co-policy",
                                 "--spin-task", "svc-b::grp-network::check grp-network",
                                 "--spin-task", "svc-c::pers-shortcut::check pers-shortcut",

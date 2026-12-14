@@ -3,14 +3,17 @@
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 from typing import Any, Dict, Mapping, Optional
 
 from meshworks.decision_tree import load_predumped_decision_tree
 from meshworks.models import list_cast_model_profiles, resolve_predumped_bundle_path
-from meshworks.security import resolve_within_bundle
+from meshworks.security import (
+    MAX_BUNDLE_JSON_BYTES,
+    read_bounded_json_file,
+    resolve_within_bundle,
+)
 
 
 BUILTIN_FALLBACK_ANCHOR: Dict[str, Any] = {
@@ -52,8 +55,7 @@ def resolve_predumped_bundle_dir(
 
 
 def _read_json(path: Path) -> Dict[str, Any]:
-    with open(path, "r", encoding="utf-8") as handle:
-        data = json.load(handle)
+    data = read_bounded_json_file(path, max_bytes=MAX_BUNDLE_JSON_BYTES)
     return data if isinstance(data, dict) else {}
 
 
@@ -172,15 +174,22 @@ def select_predumped_anchor(
             chosen = deploy_entry or skills[0]
 
     rel_path = str(chosen.get("context_anchor_path") or "").strip()
-    # Reject empty, absolute, backslash, or parent-segment traversal paths before resolving.
+    # Reject empty, control/NUL, absolute, drive/ADS colon, backslash, traversal, or non-JSON anchor paths.
     if (
         not rel_path
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in rel_path)
         or rel_path.startswith(("/", "\\"))
         or "\\" in rel_path
+        or ":" in rel_path
+        or Path(rel_path).is_absolute()
         or ".." in Path(rel_path).parts
+        or ".." in PurePosixPath(rel_path).parts
+        or PurePosixPath(rel_path).suffix.lower() != ".json"
     ):
         raise ValueError(f"Unsafe context_anchor_path '{rel_path}' outside bundle root '{root}'")
     anchor_path = resolve_within_bundle(root, root / rel_path)
+    if anchor_path.suffix.lower() != ".json":
+        raise ValueError(f"Untrusted non-JSON context_anchor_path '{rel_path}'")
     if not anchor_path.is_file():
         if allow_builtin_fallback:
             return dict(BUILTIN_FALLBACK_ANCHOR)

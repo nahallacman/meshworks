@@ -4,16 +4,17 @@
 from __future__ import annotations
 
 from copy import deepcopy
-import json
 from pathlib import Path
 import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from meshworks.security import (
+    MAX_BUNDLE_JSON_BYTES,
     dominates_classification,
     extract_classification_doc,
     is_safe_identifier,
     make_redacted_pruned_entry,
+    read_bounded_json_file,
     resolve_within_bundle,
 )
 
@@ -43,7 +44,7 @@ def load_predumped_decision_tree(bundle_dir: Path) -> Optional[Dict[str, Any]]:
     safe_path = resolve_within_bundle(bundle_dir, tree_path)
     if not safe_path.is_file():
         return None
-    doc = json.loads(safe_path.read_text(encoding="utf-8"))
+    doc = read_bounded_json_file(safe_path, max_bytes=MAX_BUNDLE_JSON_BYTES)
     if not isinstance(doc, dict) or not isinstance(doc.get("decision_nodes"), dict):
         raise ValueError(f"Invalid decision-tree manifest in '{safe_path}'")
     return doc

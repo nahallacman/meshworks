@@ -36,6 +36,10 @@ from meshworks.providers import (
 )
 from meshworks.security import (
     MLS_EXTERNAL_CLOUD_CLAMP_RANK,
+    dominates_classification,
+    extract_classification_doc,
+    redact_sensitive_text,
+    resolve_envelope_cloud_clamping,
     validate_cast_target,
     validate_classification_rank,
     validate_endpoint_url,
@@ -52,7 +56,14 @@ def _parse_compartments_arg(raw: Any, arg_name: str) -> frozenset[str]:
         isinstance(raw, (str, bytes)) or not isinstance(raw, (list, tuple, set, frozenset))
     ):
         raise ValueError(f"{arg_name} must be a list, tuple, or set of strings")
-    return frozenset(str(item or "").strip() for item in (raw or []) if str(item or "").strip())
+    out: set[str] = set()
+    for item in raw or []:
+        if not isinstance(item, str):
+            raise ValueError(f"{arg_name} entries must be strings, got {type(item).__name__}")
+        cleaned = item.strip()
+        if cleaned:
+            out.add(cleaned)
+    return frozenset(out)
 
 
 def cast_task(
@@ -95,11 +106,12 @@ def cast_task(
     viewer_compartments = _parse_compartments_arg(clearance_compartments, "clearance_compartments")
     clearance_checked = clearance_rank is not None or clearance_compartments is not None
     if clearance_checked:
-        # Higher rank dominates lower rank only when all task compartments are held (no lateral bleed).
-        if viewer_rank < task_rank or not task_compartments.issubset(viewer_compartments):
+        task_comps_low = {c.lower() for c in task_compartments}
+        viewer_comps_low = {c.lower() for c in viewer_compartments}
+        # Higher rank dominates lower rank only when all task compartments are held (case-insensitive, no lateral bleed).
+        if viewer_rank < task_rank or not task_comps_low.issubset(viewer_comps_low):
             raise PermissionError(
-                f"Cast MLS airlock denied: viewer ({viewer_rank}, {sorted(viewer_compartments)}) "
-                f"does not dominate target ({task_rank}, {sorted(task_compartments)})"
+                "Cast MLS airlock denied: caller clearance does not dominate target classification"
             )
 
     resolved_bundle_dir = resolve_predumped_bundle_dir(bundle_dir, environ=environ)
@@ -132,9 +144,17 @@ def cast_task(
             clearance_compartments=clearance_compartments,
             context_pack_id=eff_pack_id,
         )
-        pack_cls = routed_tree["context_pack"].get("classification") or {}
-        eff_task_rank = max(task_rank, int(pack_cls.get("rank", 0)))
-        pack_comps = frozenset(str(c).strip() for c in (pack_cls.get("compartments") or []) if str(c).strip())
+        pack_ok, pack_norm = dominates_classification(
+            extract_classification_doc(routed_tree["context_pack"]),
+            clearance_rank,
+            clearance_compartments,
+        )
+        if not pack_ok:
+            raise PermissionError(
+                "Cast MLS airlock denied: caller clearance does not dominate routed context pack"
+            )
+        eff_task_rank = max(task_rank, int(pack_norm["rank"]))
+        pack_comps = frozenset(pack_norm["compartments"])
         task_compartments = task_compartments | pack_comps
         if eff_requested_tier is None:
             rec_tier = str((routed_tree.get("agent") or {}).get("default_model_tier") or "").strip()
@@ -147,17 +167,18 @@ def cast_task(
             skill_id=skill_id,
             allow_builtin_fallback=allow_builtin_fallback,
         )
-        anchor_rank = int(anchor.get("classification_rank", 0))
-        anchor_comps = frozenset(str(c).strip() for c in (anchor.get("compartments") or []) if str(c).strip())
-        if clearance_checked and (
-            viewer_rank < anchor_rank or not anchor_comps.issubset(viewer_compartments)
-        ):
+        # Always enforce fail-closed Bell-LaPadula dominance on pre-dumped anchors (nested, flat, or malformed labels).
+        anchor_ok, anchor_norm = dominates_classification(
+            extract_classification_doc(anchor),
+            clearance_rank,
+            clearance_compartments,
+        )
+        if not anchor_ok:
             raise PermissionError(
-                f"Cast MLS airlock denied: viewer ({viewer_rank}, {sorted(viewer_compartments)}) "
-                f"does not dominate skill ({anchor_rank}, {sorted(anchor_comps)})"
+                "Cast MLS airlock denied: caller clearance does not dominate pre-dumped skill anchor"
             )
-        eff_task_rank = max(eff_task_rank, anchor_rank)
-        task_compartments = task_compartments | anchor_comps
+        eff_task_rank = max(eff_task_rank, int(anchor_norm["rank"]))
+        task_compartments = task_compartments | frozenset(anchor_norm["compartments"])
 
     profile = resolve_cast_model_profile(
         model_tier=eff_requested_tier,
@@ -316,9 +337,11 @@ def execute_cast(
     out = deepcopy(dict(envelope))
     provider = str(out.get("provider") or "deterministic_cutoff").strip().lower()
     endpoint = validate_endpoint_url(str(out.get("provider_endpoint") or "local://deterministic-anchor-runner"))
-    sec = out.get("security_posture") if isinstance(out.get("security_posture"), dict) else {}
-    rank = int(sec.get("classification_rank") or 0)
-    cloud_clamped = bool(sec.get("external_cloud_clamped")) or rank >= MLS_EXTERNAL_CLOUD_CLAMP_RANK
+    rank, cloud_clamped, allowed_provs = resolve_envelope_cloud_clamping(out)
+    if allowed_provs is not None and provider not in allowed_provs:
+        raise PermissionError(
+            f"Cast provider '{provider}' is not permitted by envelope allowed_providers"
+        )
     if cloud_clamped and is_external_cloud_provider(provider, endpoint, environ=env_map):
         raise PermissionError(
             f"MLS execution airlock blocked: rank {rank} cast cannot execute against external cloud endpoint '{endpoint}'"
@@ -370,7 +393,7 @@ def spin_off_tasks(
                 "skill_id": spec.get("skill_id"),
                 "source_tier": None,
                 "status": "failed",
-                "error": str(exc),
+                "error": redact_sensitive_text(str(exc)),
             }
 
     with ThreadPoolExecutor(max_workers=workers) as pool:

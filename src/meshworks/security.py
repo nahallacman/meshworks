@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import json
 import os
 from pathlib import Path
 import re
@@ -14,13 +15,25 @@ from urllib.parse import urlparse
 
 
 MLS_EXTERNAL_CLOUD_CLAMP_RANK = 20
+MAX_BUNDLE_JSON_BYTES = 10 * 1024 * 1024
 
 BLOCKED_METADATA_HOSTS: frozenset[str] = frozenset(
-    {"metadata.google.internal", "metadata.goog", "metadata", "instance-data"}
+    {
+        "metadata.google.internal",
+        "metadata.goog",
+        "metadata",
+        "instance-data",
+        "metadata.azure.internal",
+        "metadata.tencentyun.com",
+    }
 )
 
 _AWS_IMDS_V6_NET = ipaddress.ip_network("fd00:ec2::/32")
 _ALIBABA_IMDS_V4 = ipaddress.ip_address("100.100.100.200")
+_THIS_NETWORK_V4 = ipaddress.ip_network("0.0.0.0/8")
+_RESERVED_V4_NET = ipaddress.ip_network("240.0.0.0/4")
+_NAT64_WELL_KNOWN_NET = ipaddress.ip_network("64:ff9b::/96")
+_IPV4_COMPAT_V6_NET = ipaddress.ip_network("::/96")
 _PRIVATE_OR_LOOPBACK_NETWORKS = (
     ipaddress.ip_network("127.0.0.0/8"),
     ipaddress.ip_network("10.0.0.0/8"),
@@ -37,6 +50,24 @@ _NUMERIC_OR_HEX_LABEL_RE = re.compile(r"^(?:\d+|0x[0-9a-f]+)$", re.IGNORECASE)
 _SHELL_META_CHARS = frozenset(";|&$`'\"<>()\\\n\r\t!{}[]*?~")
 SAFE_TARGET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$")
 _MALFORMED_CLS_SENTINEL = object()
+
+_PEM_PRIVATE_KEY_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"
+)
+_AUTH_HEADER_RE = re.compile(r"(?i)\b(Authorization\s*:\s*(?:Bearer|Basic|Token)\s+)([^\s,;\"']+)")
+_API_KEY_HEADER_RE = re.compile(r"(?i)\b((?:x-goog-api-key|x-api-key)\s*:\s*)([^\s,;\"']+)")
+_STANDALONE_BEARER_RE = re.compile(r"(?i)\b(Bearer\s+)([A-Za-z0-9._~+/=-]{12,})")
+_KNOWN_TOKEN_RE = re.compile(
+    r"\b(?:AIza[0-9A-Za-z_-]{20,}|sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{16,}|"
+    r"gh[pousr]_[A-Za-z0-9_]{16,}|glpat-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|"
+    r"xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b"
+)
+_GENERIC_SECRET_KV_RE = re.compile(
+    r"""(?i)\b(password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|bearer[_-]?token|private[_-]?key|client[_-]?secret|session[_-]?token)\s*([:=])\s*(["']?)(?!\[REDACTED\])(?!(?:none|null|true|false|redacted)\b)([^\s,;\"'`]{4,})\3"""
+)
+_URL_USERINFO_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*)(://)([^/\s\"'<>`()@]+)(@)")
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_LINE_BREAK_RE = re.compile(r"[\r\n\u2028\u2029]+")
 
 
 def normalize_ip_address(
@@ -75,10 +106,36 @@ def is_valid_host(host: str) -> bool:
         return True
 
 
+def is_blocked_metadata_host(host: str) -> bool:
+    """Return True if host matches a cloud IMDS metadata hostname or any of its subdomains."""
+    cleaned = str(host or "").strip().lower().strip("[]").rstrip(".")
+    if not cleaned:
+        return False
+    # Reject both exact metadata hostnames and subdomains (e.g. sub.metadata.google.internal).
+    return cleaned in BLOCKED_METADATA_HOSTS or any(
+        cleaned.endswith(f".{meta_host}") for meta_host in BLOCKED_METADATA_HOSTS
+    )
+
+
+def _extract_embedded_ipv4(addr: ipaddress.IPv6Address) -> Tuple[ipaddress.IPv4Address, ...]:
+    """Extract IPv4 addresses embedded via IPv4-mapped, 6to4, Teredo, NAT64, or IPv4-compatible IPv6."""
+    embedded: List[ipaddress.IPv4Address] = []
+    if addr.ipv4_mapped is not None:
+        embedded.append(addr.ipv4_mapped)
+    if addr.sixtofour is not None:
+        embedded.append(addr.sixtofour)
+    if addr.teredo is not None:
+        embedded.extend(addr.teredo)
+    # Unwrap RFC-6052 well-known NAT64 (64:ff9b::/96) and deprecated IPv4-compatible (::/96) addresses.
+    if addr in _NAT64_WELL_KNOWN_NET or (addr in _IPV4_COMPAT_V6_NET and not addr.is_loopback and not addr.is_unspecified):
+        embedded.append(ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF))
+    return tuple(embedded)
+
+
 def is_blocked_ssrf_ip(
     raw_ip: str | ipaddress.IPv4Address | ipaddress.IPv6Address,
 ) -> bool:
-    """Return True for link-local/IMDS, unspecified, multicast, or AWS IPv6 metadata (fd00:ec2::/32) IPs."""
+    """Return True for link-local/IMDS, unspecified, multicast, reserved, or embedded-IMDS transition IPs."""
     if isinstance(raw_ip, (ipaddress.IPv4Address, ipaddress.IPv6Address)):
         mapped = getattr(raw_ip, "ipv4_mapped", None)
         addr: Optional[ipaddress.IPv4Address | ipaddress.IPv6Address] = mapped if mapped is not None else raw_ip
@@ -86,14 +143,20 @@ def is_blocked_ssrf_ip(
         addr = normalize_ip_address(raw_ip)
     if addr is None:
         return False
-    # Reject link-local IMDS (169.254/16, fe80::/10), AWS IPv6 IMDS (fd00:ec2::/32), Alibaba IMDS (100.100.100.200), unspecified, multicast.
-    return bool(
-        addr.is_link_local
-        or addr.is_unspecified
-        or addr.is_multicast
-        or addr == _ALIBABA_IMDS_V4
-        or (isinstance(addr, ipaddress.IPv6Address) and addr in _AWS_IMDS_V6_NET)
-    )
+    if isinstance(addr, ipaddress.IPv4Address):
+        # Reject IPv4 link-local IMDS, unspecified/this-network (0.0.0.0/8), multicast, reserved/broadcast (240/4), and Alibaba IMDS.
+        return bool(
+            addr.is_link_local
+            or addr.is_unspecified
+            or addr.is_multicast
+            or addr == _ALIBABA_IMDS_V4
+            or addr in _THIS_NETWORK_V4
+            or addr in _RESERVED_V4_NET
+        )
+    # Reject IPv6 link-local, unspecified, multicast, AWS IPv6 IMDS (fd00:ec2::/32), and transition-embedded blocked IPv4s.
+    if addr.is_link_local or addr.is_unspecified or addr.is_multicast or addr in _AWS_IMDS_V6_NET:
+        return True
+    return any(is_blocked_ssrf_ip(v4_addr) for v4_addr in _extract_embedded_ipv4(addr))
 
 
 def is_private_or_loopback_ip(
@@ -155,21 +218,29 @@ def validate_endpoint_url(url: str) -> str:
     parsed = urlparse(cleaned)
     if parsed.scheme.lower() in {"http", "https"}:
         try:
-            _ = parsed.port
+            port = parsed.port
         except ValueError as exc:
             raise ValueError(f"Invalid port in cast provider endpoint URL: '{url}'") from exc
-        if parsed.username or parsed.password:
+        if port is not None and not (1 <= int(port) <= 65535):
+            raise ValueError(f"Invalid port in cast provider endpoint URL: '{url}'")
+        # Reject any RFC-3986 userinfo (including empty '@' / ':@') and WHATWG backslash authority confusion.
+        if (
+            parsed.username is not None
+            or parsed.password is not None
+            or "@" in parsed.netloc
+            or "\\" in parsed.netloc
+        ):
             raise ValueError(f"Embedded credentials are forbidden in cast endpoint URL: '{url}'")
         host = (parsed.hostname or "").strip().lower().strip("[]").rstrip(".")
         # Reject empty/malformed hostnames, cloud IMDS metadata aliases, and wildcard bind addresses.
         if (
             not host
             or not is_valid_host(host)
-            or host in BLOCKED_METADATA_HOSTS
+            or is_blocked_metadata_host(host)
             or host in {"0.0.0.0", "::"}
         ):
             raise ValueError(f"Blocked or missing cast endpoint host in URL: '{url}'")
-        # Reject link-local IMDS (including IPv4-mapped IPv6), AWS IPv6 IMDS (fd00:ec2::/32), multicast, and unspecified bindings.
+        # Reject link-local IMDS (including IPv4-mapped/NAT64/6to4/Teredo), AWS IPv6 IMDS, multicast, reserved, and unspecified bindings.
         if is_blocked_ssrf_ip(host):
             raise ValueError(f"Forbidden IP range in cast provider endpoint URL: '{url}'")
     return cleaned
@@ -181,14 +252,24 @@ def is_local_cast_endpoint(url: str, environ: Optional[Mapping[str, str]] = None
     if not cleaned:
         return False
     parsed = urlparse(cleaned)
-    if parsed.scheme == "local":
+    scheme = parsed.scheme.lower()
+    if scheme == "local":
         return True
+    # Only http(s) endpoints without authority userinfo/backslash confusion may match local host rules.
+    if scheme not in {"http", "https"} or "@" in parsed.netloc or "\\" in parsed.netloc:
+        return False
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    if port is not None and not (1 <= int(port) <= 65535):
+        return False
     host = (parsed.hostname or "").strip().lower().strip("[]").rstrip(".")
-    # Reject missing/invalid hostnames, blocked metadata aliases, and forbidden SSRF IP ranges first.
+    # Reject missing/invalid hostnames, blocked metadata aliases/subdomains, and forbidden SSRF IP ranges first.
     if (
         not host
         or not is_valid_host(host)
-        or host in BLOCKED_METADATA_HOSTS
+        or is_blocked_metadata_host(host)
         or is_blocked_ssrf_ip(host)
     ):
         return False
@@ -209,8 +290,8 @@ def assert_resolved_endpoint_safe(
     """Resolve hostname before connect and fail closed on DNS error, IMDS/SSRF, or external IPs."""
     parsed = urlparse(endpoint)
     host = (parsed.hostname or "").strip().lower().strip("[]").rstrip(".")
-    # Reject empty, metadata, or non-RFC1123/octal/decimal IPv4 hostnames before calling OS getaddrinfo().
-    if not host or host in BLOCKED_METADATA_HOSTS or not is_valid_host(host):
+    # Reject empty, metadata/subdomain, or non-RFC1123/octal/decimal IPv4 hostnames before calling OS getaddrinfo().
+    if not host or is_blocked_metadata_host(host) or not is_valid_host(host):
         raise ValueError(f"Blocked or invalid cast endpoint host in URL: '{endpoint}'")
     port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
     addrs: List[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
@@ -276,7 +357,9 @@ def validate_cast_target(target: str) -> str:
 
 
 def resolve_within_bundle(root: Path, candidate: Path, *, allow_root: bool = False) -> Path:
-    """Resolve candidate strictly within root, rejecting symlinks or traversal escapes component-by-component."""
+    """Resolve candidate strictly within root, rejecting NUL bytes, symlinks, or traversal escapes."""
+    if "\x00" in str(root) or "\x00" in str(candidate):
+        raise ValueError("Unsafe NUL byte in bundle path")
     root_resolved = root.resolve()
     cur = candidate
     # Check every component under root before resolve() so symlinks cannot bypass containment.
@@ -290,6 +373,44 @@ def resolve_within_bundle(root: Path, candidate: Path, *, allow_root: bool = Fal
     if not allow_root and cand_resolved == root_resolved:
         raise ValueError(f"Bundle artifact path cannot point to root directory: '{candidate}'")
     return cand_resolved
+
+
+def read_bounded_json_file(path: Path, *, max_bytes: int = MAX_BUNDLE_JSON_BYTES) -> Any:
+    """Read and parse a JSON file with strict pre-stat and streaming byte bounds to prevent DoS."""
+    if "\x00" in str(path):
+        raise ValueError("Unsafe NUL byte in JSON file path")
+    limit = max(1, int(max_bytes))
+    st = path.stat()
+    if st.st_size > limit:
+        raise ValueError(f"Bundle JSON file '{path.name}' exceeds {limit} byte limit")
+    with open(path, "rb") as handle:
+        raw = handle.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError(f"Bundle JSON file '{path.name}' exceeds {limit} byte limit")
+    return json.loads(raw.decode("utf-8"))
+
+
+def resolve_envelope_cloud_clamping(
+    envelope: Mapping[str, Any],
+) -> Tuple[int, bool, Optional[Tuple[str, ...]]]:
+    """Fail-closed parser for cast envelope ``security_posture`` rank, clamping, and allowed_providers."""
+    if "security_posture" not in envelope:
+        return 0, False, None
+    sec = envelope["security_posture"]
+    if not isinstance(sec, dict):
+        raise ValueError("Malformed security_posture in cast envelope: expected object")
+    rank = validate_classification_rank(sec["classification_rank"]) if "classification_rank" in sec else 0
+    raw_clamped = sec.get("external_cloud_clamped", False)
+    if not isinstance(raw_clamped, bool):
+        raise ValueError("Malformed external_cloud_clamped flag in security_posture: expected bool")
+    raw_allowed = sec.get("allowed_providers")
+    allowed_provs: Optional[Tuple[str, ...]] = None
+    if raw_allowed is not None:
+        # Reject non-list or non-string provider allowlists so tampered envelopes fail closed.
+        if not isinstance(raw_allowed, list) or any(not isinstance(p, str) or not p.strip() for p in raw_allowed):
+            raise ValueError("Malformed allowed_providers in security_posture: expected list of provider IDs")
+        allowed_provs = tuple(p.strip().lower() for p in raw_allowed)
+    return rank, bool(raw_clamped or rank >= MLS_EXTERNAL_CLOUD_CLAMP_RANK), allowed_provs
 
 
 def validate_classification_rank(classification_rank: Any) -> int:
@@ -391,3 +512,41 @@ def fingerprint_credential_zero_knowledge(raw_value: Optional[str]) -> str:
         return "none"
     digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:12]
     return f"sha256:{digest}"
+
+
+def _redact_url_userinfo_match(match: re.Match[str]) -> str:
+    scheme, sep, userinfo, at_sign = match.group(1), match.group(2), match.group(3), match.group(4)
+    # Preserve passwordless key-based SSH remotes (ssh/git+ssh without password) while redacting all other userinfo.
+    if scheme.lower() in {"ssh", "git+ssh"} and userinfo and ":" not in userinfo:
+        return match.group(0)
+    return f"{scheme}{sep}[REDACTED]{at_sign}"
+
+
+def redact_sensitive_text(text: Any, extra_secrets: Iterable[str] = ()) -> str:
+    """Redact API keys, bearer tokens, private keys, URL credentials, and secret key-value pairs."""
+    out = str(text or "")
+    if not out:
+        return ""
+    for raw_secret in extra_secrets:
+        secret = str(raw_secret or "").strip()
+        if len(secret) >= 6 and secret in out:
+            out = out.replace(secret, "[REDACTED]")
+    out = _PEM_PRIVATE_KEY_RE.sub("[REDACTED_PRIVATE_KEY]", out)
+    out = _URL_USERINFO_RE.sub(_redact_url_userinfo_match, out)
+    out = _AUTH_HEADER_RE.sub(r"\1[REDACTED]", out)
+    out = _API_KEY_HEADER_RE.sub(r"\1[REDACTED]", out)
+    out = _STANDALONE_BEARER_RE.sub(r"\1[REDACTED]", out)
+    out = _KNOWN_TOKEN_RE.sub("[REDACTED]", out)
+    out = _GENERIC_SECRET_KV_RE.sub(r"\1\2\3[REDACTED]\3", out)
+    return out
+
+
+def sanitize_prompt_field(text: Any, *, max_len: Optional[int] = None) -> str:
+    """Redact secrets, strip control characters, and collapse line breaks to prevent prompt-line injection."""
+    redacted = redact_sensitive_text(text)
+    cleaned = _CONTROL_CHAR_RE.sub("", redacted)
+    single_line = _LINE_BREAK_RE.sub(" ", cleaned)
+    collapsed = re.sub(r"[ \t]{2,}", " ", single_line).strip()
+    if max_len is not None:
+        return collapsed[: max(0, int(max_len))]
+    return collapsed
