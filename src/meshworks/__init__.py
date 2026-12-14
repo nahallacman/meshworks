@@ -66,6 +66,7 @@ from meshworks.models import (
     load_cast_models_registry,
     resolve_cast_model_profile,
     resolve_external_brain_data_dir,
+    resolve_external_omnibus_data_dir,
     resolve_predumped_bundle_path,
 )
 from meshworks.platform import (
@@ -192,6 +193,7 @@ __all__ = [
     "recommend_tier_for_archetype",
     "resolve_cast_model_profile",
     "resolve_external_brain_data_dir",
+    "resolve_external_omnibus_data_dir",
     "resolve_incident_triage",
     "resolve_predumped_bundle_dir",
     "resolve_predumped_bundle_path",

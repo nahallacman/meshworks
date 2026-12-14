@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Built-in v2 cast model tier catalog, enclave zone reachability, and external Brain data discovery."""
+"""Built-in v2 cast model tier catalog, enclave zone reachability, and external Omnibus/Brain data discovery."""
 
 from __future__ import annotations
 
@@ -293,24 +293,8 @@ def is_zone_reachable(raw_req: Any, env_zone: str = "workstation") -> bool:
     return bool(reqs) and all(req in allowed_reqs for req in reqs)
 
 
-def resolve_external_brain_data_dir(environ: Optional[Mapping[str, str]] = None) -> Path:
-    """Resolve Central Brain's external runtime data directory without importing Brain modules."""
-    env_map = environ if environ is not None else os.environ
-    sandbox_fallback = Path(__file__).resolve().parents[2] / ".brain_sandbox" / "data"
-    raw_data = str(env_map.get("BRAIN_DATA_DIR") or "").strip()
-    if raw_data:
-        return Path(raw_data)
-
-    raw_home = str(env_map.get("BRAIN_HOME") or "").strip()
-    if raw_home:
-        home_dir = Path(raw_home)
-    else:
-        user_home = get_platform_adapter().user_home_dir(environ)
-        # Keep explicit caller environ sandboxes isolated from host ~/.brain when home keys are omitted.
-        if user_home is None:
-            return sandbox_fallback
-        home_dir = user_home / ".brain"
-
+def _resolve_data_dir_from_home(home_dir: Path) -> Path:
+    """Resolve runtime data directory from a home dir's optional ``config.json`` or ``<home>/data``."""
     cfg_file = home_dir / "config.json"
     if cfg_file.is_file():
         try:
@@ -322,15 +306,53 @@ def resolve_external_brain_data_dir(environ: Optional[Mapping[str, str]] = None)
     return home_dir / "data"
 
 
+def resolve_external_omnibus_data_dir(environ: Optional[Mapping[str, str]] = None) -> Path:
+    """Resolve Omnibus's external runtime data directory without importing Omnibus or Brain modules."""
+    env_map = environ if environ is not None else os.environ
+    sandbox_fallback = Path(__file__).resolve().parents[2] / ".omnibus_sandbox" / "data"
+
+    raw_omnibus_data = str(env_map.get("OMNIBUS_DATA_DIR") or "").strip()
+    if raw_omnibus_data:
+        return Path(raw_omnibus_data)
+
+    raw_omnibus_home = str(env_map.get("OMNIBUS_HOME") or "").strip()
+    if raw_omnibus_home:
+        return _resolve_data_dir_from_home(Path(raw_omnibus_home))
+
+    raw_brain_data = str(env_map.get("BRAIN_DATA_DIR") or "").strip()
+    if raw_brain_data:
+        return Path(raw_brain_data)
+
+    raw_brain_home = str(env_map.get("BRAIN_HOME") or "").strip()
+    if raw_brain_home:
+        return _resolve_data_dir_from_home(Path(raw_brain_home))
+
+    user_home = get_platform_adapter().user_home_dir(environ)
+    # Keep explicit caller environ sandboxes isolated from host ~/.omnibus and ~/.brain when home keys are omitted.
+    if user_home is None:
+        return sandbox_fallback
+
+    omnibus_home = user_home / ".omnibus"
+    brain_home = user_home / ".brain"
+    # Prefer ~/.omnibus when present or neither exists; fall back to legacy ~/.brain only when it exists alone.
+    home_dir = omnibus_home if (omnibus_home.exists() or not brain_home.exists()) else brain_home
+    return _resolve_data_dir_from_home(home_dir)
+
+
+def resolve_external_brain_data_dir(environ: Optional[Mapping[str, str]] = None) -> Path:
+    """Backward-compatible alias delegating to :func:`resolve_external_omnibus_data_dir`."""
+    return resolve_external_omnibus_data_dir(environ)
+
+
 def resolve_predumped_bundle_path(
     bundle_dir: Optional[Path] = None,
     environ: Optional[Mapping[str, str]] = None,
 ) -> Path:
-    """Resolve standalone pre-dumped bundle directory via explicit path, env, or ``BRAIN_HOME``."""
+    """Resolve standalone pre-dumped bundle dir via explicit path, ``MESHWORKS_PREDUMP_DIR``, or ``OMNIBUS_*``/``BRAIN_*``."""
     if bundle_dir is not None:
         return Path(bundle_dir)
     env_map = environ if environ is not None else os.environ
     env_dir = str(env_map.get("MESHWORKS_PREDUMP_DIR") or "").strip()
     if env_dir:
         return Path(env_dir)
-    return resolve_external_brain_data_dir(environ) / "predumped_bundle"
+    return resolve_external_omnibus_data_dir(environ) / "predumped_bundle"

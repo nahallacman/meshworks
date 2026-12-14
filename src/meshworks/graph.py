@@ -11,20 +11,55 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from meshworks.graph_slicer import build_graph_brief, get_node_slice, get_project_slice
-from meshworks.models import resolve_external_brain_data_dir
+from meshworks.models import resolve_external_omnibus_data_dir
 
-try:
-    from brain_engine.knowledge_graph import (  # type: ignore[import-not-found]
-        KnowledgeGraph,
-        build_ecosystem_knowledge_graph as _brain_build_ecosystem_knowledge_graph,
-    )
 
-    _BRAIN_ENGINE_AVAILABLE = True
-except ImportError:
-    _BRAIN_ENGINE_AVAILABLE = False
+def _load_external_kg_backend() -> tuple[Optional[str], Any, Any]:
+    """Resolve optional standalone KG backend preferring ``omnibus_engine``, then ``brain_engine``."""
+    try:
+        from omnibus_engine.kg.graph import (  # type: ignore[import-not-found]
+            KnowledgeGraph as _OmnibusKnowledgeGraph,
+            build_ecosystem_knowledge_graph as _omnibus_build_ecosystem_knowledge_graph,
+        )
+
+        # Guard against circular re-export when omnibus_engine.kg.graph delegates back to meshworks.graph.
+        if (
+            getattr(_OmnibusKnowledgeGraph, "__module__", "") not in {__name__, "meshworks.graph"}
+            and getattr(_omnibus_build_ecosystem_knowledge_graph, "__module__", "") not in {__name__, "meshworks.graph"}
+        ):
+            return "omnibus_engine", _OmnibusKnowledgeGraph, _omnibus_build_ecosystem_knowledge_graph
+    except ImportError:
+        pass
+
+    try:
+        from brain_engine.knowledge_graph import (  # type: ignore[import-not-found]
+            KnowledgeGraph as _BrainKnowledgeGraph,
+            build_ecosystem_knowledge_graph as _brain_build_ecosystem_knowledge_graph,
+        )
+
+        # Guard against circular re-export when brain_engine delegates back to meshworks.graph.
+        if (
+            getattr(_BrainKnowledgeGraph, "__module__", "") not in {__name__, "meshworks.graph"}
+            and getattr(_brain_build_ecosystem_knowledge_graph, "__module__", "") not in {__name__, "meshworks.graph"}
+        ):
+            return "brain_engine", _BrainKnowledgeGraph, _brain_build_ecosystem_knowledge_graph
+    except ImportError:
+        pass
+
+    return None, None, None
+
+
+_KG_BACKEND_NAME, _EXTERNAL_KG_CLASS, _external_build_ecosystem_knowledge_graph = _load_external_kg_backend()
+_OMNIBUS_ENGINE_AVAILABLE = _KG_BACKEND_NAME == "omnibus_engine"
+_BRAIN_ENGINE_AVAILABLE = _KG_BACKEND_NAME == "brain_engine"
+_KG_BACKEND = _KG_BACKEND_NAME or "stdlib"
+
+if _EXTERNAL_KG_CLASS is not None:
+    KnowledgeGraph = _EXTERNAL_KG_CLASS
+else:
 
     class KnowledgeGraph:  # type: ignore[no-redef]
-        """Standalone pure-stdlib knowledge graph when ``brain_engine`` is not installed."""
+        """Standalone pure-stdlib knowledge graph when neither ``omnibus_engine`` nor ``brain_engine`` provides one."""
 
         def __init__(self) -> None:
             self.nodes: Dict[str, Dict[str, Any]] = {}
@@ -104,9 +139,10 @@ except ImportError:
 
         @staticmethod
         def _resolve_fallback_data_file(filename: str) -> Path:
-            return resolve_external_brain_data_dir() / filename
+            return resolve_external_omnibus_data_dir() / filename
 
-        def load_from_brain_manifest(self, manifest_path: Optional[Path] = None) -> int:
+        def load_from_omnibus_manifest(self, manifest_path: Optional[Path] = None) -> int:
+            """Load skills from Omnibus's (or legacy Brain's) ``skills-manifest.json``."""
             candidate = manifest_path or self._resolve_fallback_data_file("skills-manifest.json")
             tiers = self._ensure_tier_hierarchy()
             loaded = 0
@@ -137,6 +173,10 @@ except ImportError:
                     self.add_edge(parent_id, node_id, "owns_skill")
                     loaded += 1
             return loaded
+
+        def load_from_brain_manifest(self, manifest_path: Optional[Path] = None) -> int:
+            """Backward-compatible alias for :meth:`load_from_omnibus_manifest`."""
+            return self.load_from_omnibus_manifest(manifest_path)
 
         def load_watch_state(
             self,
@@ -260,16 +300,16 @@ def build_ecosystem_knowledge_graph(
     watch_state_path: Optional[Path] = None,
     alerts_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Assemble and fingerprint the live KnowledgeGraph (delegating to installed ``brain_engine`` when present)."""
-    if _BRAIN_ENGINE_AVAILABLE:
-        return _brain_build_ecosystem_knowledge_graph(
+    """Assemble and fingerprint the live KnowledgeGraph (preferring ``omnibus_engine``, then ``brain_engine``)."""
+    if _OMNIBUS_ENGINE_AVAILABLE or _BRAIN_ENGINE_AVAILABLE:
+        return _external_build_ecosystem_knowledge_graph(
             manifest_path=manifest_path,
             watch_state_path=watch_state_path,
             alerts_path=alerts_path,
         )
 
     kg = KnowledgeGraph()
-    skills_loaded = kg.load_from_brain_manifest(manifest_path)
+    skills_loaded = kg.load_from_omnibus_manifest(manifest_path)
     watch_counts = kg.load_watch_state(watch_state_path, alerts_path)
     canonical = json.dumps({"nodes": kg.nodes, "edges": kg.edges}, sort_keys=True).encode("utf-8")
     graph_revision = hashlib.sha256(canonical).hexdigest()[:12]
@@ -287,9 +327,9 @@ def build_ecosystem_knowledge_graph(
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Meshworks live KnowledgeGraph exporter")
-    parser.add_argument("--manifest", type=Path, default=None, help="Path to brain skills-manifest.json")
-    parser.add_argument("--watch-state", type=Path, default=None, help="Path to brain skill_watch_state.json")
-    parser.add_argument("--alerts", type=Path, default=None, help="Path to brain skill_watch_alerts.json")
+    parser.add_argument("--manifest", type=Path, default=None, help="Path to omnibus/brain skills-manifest.json")
+    parser.add_argument("--watch-state", type=Path, default=None, help="Path to omnibus/brain skill_watch_state.json")
+    parser.add_argument("--alerts", type=Path, default=None, help="Path to omnibus/brain skill_watch_alerts.json")
     parser.add_argument("--output", type=Path, default=None, help="Optional JSON output file path")
     parser.add_argument("--json", action="store_true", help="Emit formatted JSON to stdout (default)")
     args = parser.parse_args(argv)

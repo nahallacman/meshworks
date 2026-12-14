@@ -220,6 +220,8 @@ def main() -> int:
         return 1
 
     iso_keys = (
+        "OMNIBUS_HOME",
+        "OMNIBUS_DATA_DIR",
         "BRAIN_HOME",
         "BRAIN_DATA_DIR",
         "MESHWORKS_PREDUMP_DIR",
@@ -230,7 +232,13 @@ def main() -> int:
     saved_env = {k: os.environ.get(k) for k in iso_keys}
     with tempfile.TemporaryDirectory(prefix="meshworks-ci-home-") as tmp_root_str:
         os.environ["BRAIN_HOME"] = str(Path(tmp_root_str) / "home")
-        for key in ("BRAIN_DATA_DIR", "MESHWORKS_PREDUMP_DIR", "MESHWORKS_ALLOWED_HOST_SUFFIXES"):
+        for key in (
+            "OMNIBUS_HOME",
+            "OMNIBUS_DATA_DIR",
+            "BRAIN_DATA_DIR",
+            "MESHWORKS_PREDUMP_DIR",
+            "MESHWORKS_ALLOWED_HOST_SUFFIXES",
+        ):
             os.environ.pop(key, None)
         os.environ["NO_PROXY"] = "127.0.0.1,localhost"
         os.environ["no_proxy"] = "127.0.0.1,localhost"

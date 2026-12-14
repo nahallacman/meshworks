@@ -2,7 +2,7 @@
 """Meshworks Triage & Grounded Policy Router.
 
 Translates natural language queries into verified playbooks and commands,
-enriched dynamically from Brain's synced skills manifest or offline predumped bundles.
+enriched dynamically from Omnibus's (or legacy Brain's) synced skills manifest or offline predumped bundles.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from meshworks.decision_tree import (
     load_predumped_decision_tree,
     route_predumped_decision_tree,
 )
-from meshworks.models import resolve_external_brain_data_dir
+from meshworks.models import resolve_external_omnibus_data_dir
 from meshworks.preflight import check_endpoint_reachability, parse_preflight_hosts
 from meshworks.prompt_packer import build_tailored_cast_harness
 from meshworks.security import is_valid_host
@@ -79,18 +79,18 @@ _BUILTIN_PLAYBOOKS: List[Dict[str, Any]] = [
     {
         "playbook": "brain-skill-sync-drift",
         "skill_id": "skill-sync",
-        "keywords": ["skill", "skills", "sync", "drift", "manifest", "watcher", "precedence"],
+        "keywords": ["skill", "skills", "sync", "drift", "manifest", "watcher", "precedence", "omnibus"],
         "commands": [
-            "python -m brain_engine.cli skills sync",
-            "python -m brain_engine.cli skills watch status",
+            "omnibus skills sync",
+            "omnibus skills watch status",
         ],
-        "summary": "Re-sync three-tier skills manifest and check upstream watcher status.",
+        "summary": "Re-sync Omnibus multi-tier skills manifest and check upstream watcher status.",
     },
 ]
 
 
 def _load_brain_manifest_skills(manifest_path: Optional[Path] = None) -> Dict[str, Dict[str, Any]]:
-    path = manifest_path if manifest_path is not None else (resolve_external_brain_data_dir() / "skills-manifest.json")
+    path = manifest_path if manifest_path is not None else (resolve_external_omnibus_data_dir() / "skills-manifest.json")
     if not path.is_file():
         return {}
     try:
@@ -149,8 +149,8 @@ def _build_dynamic_skill_playbooks(brain_skills: Dict[str, Dict[str, Any]]) -> L
                 "playbook": f"skill-{skill_id}",
                 "skill_id": skill_id,
                 "keywords": keywords,
-                "commands": ["python -m brain_engine.cli skills status"],
-                "summary": str(item.get("description") or f"Synced Brain skill {skill_id}"),
+                "commands": ["omnibus skills status"],
+                "summary": str(item.get("description") or f"Synced Omnibus skill {skill_id}"),
             }
         )
     return dynamic
