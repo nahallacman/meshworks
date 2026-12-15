@@ -45,6 +45,8 @@ def run_workflow(
         resolved_target = (target or "cluster-default").strip()
         clearance_rank = kwargs.get("clearance_rank")
         clearance_compartments = kwargs.get("clearance_compartments")
+        raw_cls_rank = kwargs.get("classification_rank", 0)
+        task_cls_rank = 0 if raw_cls_rank is None else raw_cls_rank
         triage = resolve_incident_triage(
             task,
             skills_mode="predumped",
@@ -72,8 +74,12 @@ def run_workflow(
             agent_id=kwargs.get("agent_id"),
             context_pack_id=kwargs.get("context_pack_id") or (None if clearance_overridden else triage.get("context_pack_id")),
             observed=kwargs.get("observed"),
+            parameters=kwargs.get("parameters"),
+            classification_rank=task_cls_rank,
+            compartments=kwargs.get("compartments"),
             clearance_rank=clearance_rank,
             clearance_compartments=clearance_compartments,
+            allowed_providers=kwargs.get("allowed_providers"),
             env_zone=kwargs.get("env_zone"),
         )
         summary_text = candidate_output or cast["summary"]
@@ -101,7 +107,14 @@ def run_workflow(
             },
         }
 
-    triage = resolve_incident_triage(task, brain_manifest_path=brain_manifest_path)
+    clearance_rank = kwargs.get("clearance_rank")
+    clearance_compartments = kwargs.get("clearance_compartments")
+    triage = resolve_incident_triage(
+        task,
+        brain_manifest_path=brain_manifest_path,
+        clearance_rank=0 if clearance_rank is None else clearance_rank,
+        clearance_compartments=() if clearance_compartments is None else clearance_compartments,
+    )
 
     kg = KnowledgeGraph()
     loaded_skills = kg.load_from_brain_manifest(brain_manifest_path)
@@ -112,7 +125,12 @@ def run_workflow(
         if triage.get("matched_skill_id") and f"skill:{triage['matched_skill_id']}" in kg.nodes
         else "system:brain"
     )
-    graph_slice = get_node_slice(target_node, kg.to_dict())
+    graph_slice = get_node_slice(
+        target_node,
+        kg.to_dict(),
+        clearance_rank=clearance_rank,
+        clearance_compartments=clearance_compartments,
+    )
 
     model_tier = "deterministic_local" if triage["status"] == "resolved" else "frontier_escalation"
     summary_text = candidate_output or (

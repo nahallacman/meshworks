@@ -11,7 +11,7 @@ from meshworks.decision_tree import (
     extract_task_parameters,
     rank_diagnostic_options,
 )
-from meshworks.security import validate_cast_target
+from meshworks.security import sanitize_prompt_field, validate_cast_target
 
 
 def _estimate_tokens(text: str) -> int:
@@ -54,20 +54,20 @@ def build_anchor_harness(
     """Bind a preloaded context anchor and target into a compact token-budgeted cast harness."""
     safe_target = validate_cast_target(target)
     budget = max(80, int(max_prompt_tokens))
-    skill_id = str(anchor.get("skill_id") or "deploy-k8s")
-    source_tier = str(anchor.get("source_tier") or "company")
-    skill_version = str(anchor.get("version") or "1.0.0")
-    playbook = str(anchor.get("default_playbook") or f"skill-{skill_id}")
+    skill_id = sanitize_prompt_field(anchor.get("skill_id") or "deploy-k8s") or "deploy-k8s"
+    source_tier = sanitize_prompt_field(anchor.get("source_tier") or "company") or "company"
+    skill_version = sanitize_prompt_field(anchor.get("version") or "1.0.0") or "1.0.0"
+    playbook = sanitize_prompt_field(anchor.get("default_playbook") or f"skill-{skill_id}") or f"skill-{skill_id}"
 
-    templates = [str(c) for c in (anchor.get("command_templates") or [])]
+    templates = [sanitize_prompt_field(c) for c in (anchor.get("command_templates") or [])]
     bound_commands = _bind_anchor_commands(templates, safe_target)
-    verification_checks = [str(v) for v in (anchor.get("verification_checks") or [])][:3]
-    stop_conditions = [str(s) for s in (anchor.get("stop_conditions") or [])][:3]
+    verification_checks = [sanitize_prompt_field(v) for v in (anchor.get("verification_checks") or []) if sanitize_prompt_field(v)][:3]
+    stop_conditions = [sanitize_prompt_field(s) for s in (anchor.get("stop_conditions") or []) if sanitize_prompt_field(s)][:3]
     kg_slice = anchor.get("subgraph_slice") or anchor.get("kg_slice") or {"nodes": {}, "edges": []}
     jev_anchors = list(anchor.get("jev_anchors") or [])[:3]
 
     # Avoid colon/equals assignments next to sensitive words in prompt text.
-    runner_label = str(runner_tier or "small_local").strip() or "small_local"
+    runner_label = sanitize_prompt_field(runner_tier or "small_local") or "small_local"
     system_prompt = (
         f"Standalone {runner_label} runner for skill {skill_id} ({source_tier} v{skill_version}). "
         f"Perform zero Brain checks at runtime. Run only preloaded commands for {safe_target} "
@@ -76,13 +76,17 @@ def build_anchor_harness(
 
     optional_lines: List[str] = []
     if target_context and target_context.get("label"):
-        ctx_kind = str(target_context.get("kind") or "resource")
-        ctx_health = str(target_context.get("health") or "unknown")
-        optional_lines.append(f"Catalog Node -> {target_context['label']} ({ctx_kind}, health={ctx_health})")
+        ctx_label = sanitize_prompt_field(target_context["label"], max_len=120)
+        ctx_kind = sanitize_prompt_field(target_context.get("kind") or "resource", max_len=64) or "resource"
+        ctx_health = sanitize_prompt_field(target_context.get("health") or "unknown", max_len=64) or "unknown"
+        if ctx_label:
+            optional_lines.append(f"Catalog Node -> {ctx_label} ({ctx_kind}, health={ctx_health})")
     if verification_checks:
         optional_lines.append(f"Verify -> {verification_checks[0]}")
     if jev_anchors:
-        optional_lines.append(f"Prior Note -> {jev_anchors[0].get('id', '')} {jev_anchors[0].get('summary', '')[:90]}")
+        jev_id = sanitize_prompt_field(jev_anchors[0].get("id", ""), max_len=64)
+        jev_summary = sanitize_prompt_field(jev_anchors[0].get("summary", ""), max_len=90)
+        optional_lines.append(f"Prior Note -> {jev_id} {jev_summary}".strip())
 
     cmd_candidates = list(bound_commands[:3])
     user_prompt = ""
@@ -152,31 +156,32 @@ def build_tailored_cast_harness(
         explicit_params=explicit_params,
         defaults=pack.get("parameter_defaults"),
     )
-    bound_commands = [bind_template(c, params) for c in (pack.get("parameterized_commands") or [])]
+    clean_observed = sanitize_prompt_field(observed)
+    bound_commands = [sanitize_prompt_field(bind_template(c, params)) for c in (pack.get("parameterized_commands") or [])]
     ranked_raw = rank_diagnostic_options(
         list(pack.get("diagnostic_options") or []),
         task_query=task_query,
         signals=signals,
-        observed=observed,
+        observed=clean_observed,
     )
     bound_options: List[Dict[str, Any]] = []
     for opt in ranked_raw:
         item = deepcopy(opt)
-        item["action_command"] = bind_template(str(opt.get("action_command") or ""), params)
-        item["when"] = bind_template(str(opt.get("when") or ""), params)
-        item["remediation"] = bind_template(str(opt.get("remediation") or ""), params)
+        item["action_command"] = sanitize_prompt_field(bind_template(str(opt.get("action_command") or ""), params))
+        item["when"] = sanitize_prompt_field(bind_template(str(opt.get("when") or ""), params))
+        item["remediation"] = sanitize_prompt_field(bind_template(str(opt.get("remediation") or ""), params))
         bound_options.append(item)
 
-    verify_gates = [bind_template(v, params) for v in (pack.get("verification_gates") or [])]
-    stop_rules = [bind_template(s, params) for s in (pack.get("stop_and_escalate") or [])]
-    facts = [bind_template(f, params) for f in (pack.get("decision_facts") or [])]
+    verify_gates = [sanitize_prompt_field(bind_template(v, params)) for v in (pack.get("verification_gates") or [])]
+    stop_rules = [sanitize_prompt_field(bind_template(s, params)) for s in (pack.get("stop_and_escalate") or [])]
+    facts = [sanitize_prompt_field(bind_template(f, params)) for f in (pack.get("decision_facts") or [])]
     contract = list(pack.get("output_contract") or ["status", "selected_option", "commands_run", "verified", "next_action"])
     neighbors = list(routed.get("kg_neighbors") or [])
 
-    directive = bind_template(str(pack.get("system_directive") or ""), params)
-    persona = str(agent.get("persona_directive") or "").strip()
-    contract_csv = ",".join(contract)
-    tier_label = str(runner_tier or "small_local").strip() or "small_local"
+    directive = sanitize_prompt_field(bind_template(str(pack.get("system_directive") or ""), params))
+    persona = sanitize_prompt_field(agent.get("persona_directive") or "")
+    contract_csv = ",".join(sanitize_prompt_field(c) for c in contract)
+    tier_label = sanitize_prompt_field(runner_tier or "small_local") or "small_local"
 
     if budget >= 260 and persona:
         system_prompt = f"{eff_agent_id} ({tier_label}): {directive} {persona} Output JSON: {contract_csv}."
@@ -188,11 +193,11 @@ def build_tailored_cast_harness(
     opt0: Optional[Dict[str, Any]] = bound_options[0] if bound_options else None
     core_lines: List[str] = [
         f"Target -> {params['target']} ns={params['namespace']}" if budget >= 220 else f"Target -> {params['target']}",
-        f"Pack -> {pack_id} [{pack.get('task_family', '')}]" if budget >= 220 else f"Pack -> {pack_id}",
+        f"Pack -> {pack_id} [{sanitize_prompt_field(pack.get('task_family', ''))}]" if budget >= 220 else f"Pack -> {pack_id}",
     ]
-    if str(observed or "").strip():
+    if clean_observed:
         obs_cap = _observed_char_budget(budget)
-        core_lines.append(f"Observed -> {str(observed).strip()[:obs_cap]}")
+        core_lines.append(f"Observed -> {clean_observed[:obs_cap]}")
     if opt0 is not None:
         opt0_id = str(opt0.get("option_id") or "option_1")
         # Compact Option[1] on tight <=200-token budgets so Option[2] also fits cleanly.
@@ -260,9 +265,10 @@ def build_tailored_cast_harness(
         optional_entries.append(("fact", f"Fact[2] -> {facts[1]}", facts[1]))
     if neighbors:
         n0 = neighbors[0]
-        optional_entries.append(
-            ("neighbor", f"KG -> {n0.get('id', '')} ({n0.get('relation', 'related')}): {str(n0.get('summary') or '')[:90]}", n0)
-        )
+        n0_id = sanitize_prompt_field(n0.get("id", ""), max_len=80)
+        n0_rel = sanitize_prompt_field(n0.get("relation", "related"), max_len=48) or "related"
+        n0_sum = sanitize_prompt_field(n0.get("summary") or "", max_len=90)
+        optional_entries.append(("neighbor", f"KG -> {n0_id} ({n0_rel}): {n0_sum}", n0))
     for idx in range(3, len(bound_options)):
         optk = bound_options[idx]
         optional_entries.append(
@@ -272,9 +278,10 @@ def build_tailored_cast_harness(
         optional_entries.append(("fact", f"Fact[{fidx + 1}] -> {facts[fidx]}", facts[fidx]))
     for nidx in range(1, min(len(neighbors), 4)):
         nk = neighbors[nidx]
-        optional_entries.append(
-            ("neighbor", f"KG[{nidx + 1}] -> {nk.get('id', '')} ({nk.get('relation', 'related')}): {str(nk.get('summary') or '')[:90]}", nk)
-        )
+        nk_id = sanitize_prompt_field(nk.get("id", ""), max_len=80)
+        nk_rel = sanitize_prompt_field(nk.get("relation", "related"), max_len=48) or "related"
+        nk_sum = sanitize_prompt_field(nk.get("summary") or "", max_len=90)
+        optional_entries.append(("neighbor", f"KG[{nidx + 1}] -> {nk_id} ({nk_rel}): {nk_sum}", nk))
 
     lines = list(core_lines)
     packed_options: List[Dict[str, Any]] = [opt0] if opt0 is not None else []

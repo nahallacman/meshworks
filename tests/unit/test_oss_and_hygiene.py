@@ -129,8 +129,10 @@ class OssAndHygieneUnitTests(unittest.TestCase):
             self.assertIn("- if: $CI_COMMIT_BRANCH", ci_text)
             self.assertIn("- if: $CI_COMMIT_TAG", ci_text)
 
-        self.assertIn('version = "2.0.0"', (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-        self.assertIn("## [2.0.0]", (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8"))
+        import meshworks
+
+        self.assertIn(f'version = "{meshworks.__version__}"', (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        self.assertIn(f"## [{meshworks.__version__}]", (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

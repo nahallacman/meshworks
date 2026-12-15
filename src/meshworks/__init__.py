@@ -117,7 +117,7 @@ from meshworks.triage import resolve_incident_triage
 from meshworks.workflow import extract_clean_yaml_block, run_workflow
 
 
-__version__ = "2.0.0"
+__version__ = "2.0.1"
 
 __all__ = [
     "AirGapViolationError",

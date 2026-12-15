@@ -8,6 +8,7 @@ using a single-DNS connect path hardened by :mod:`meshworks.security`.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import math
 import os
 import socket
 import time
@@ -16,8 +17,10 @@ from urllib.parse import urlsplit
 
 from meshworks.security import (
     BLOCKED_METADATA_HOSTS,
+    is_blocked_metadata_host,
     is_blocked_ssrf_ip,
     is_valid_host,
+    normalize_ip_address,
 )
 
 
@@ -40,7 +43,13 @@ def _parse_single_target(raw: str) -> Optional[Tuple[str, int]]:
         scheme = (parsed.scheme or "").lower()
         if scheme not in _ALLOWED_PREFLIGHT_SCHEMES:
             return None
-        if parsed.username is not None or parsed.password is not None:
+        # Reject any RFC-3986 userinfo or WHATWG backslash authority confusion in preflight targets.
+        if (
+            parsed.username is not None
+            or parsed.password is not None
+            or "@" in parsed.netloc
+            or "\\" in parsed.netloc
+        ):
             return None
         host = (parsed.hostname or "").strip().lower().rstrip(".")
         port = parsed.port if parsed.port is not None else (80 if scheme == "http" else DEFAULT_PREFLIGHT_PORT)
@@ -109,7 +118,8 @@ def _probe_result(
 def _probe_single_endpoint(host: str, port: int, timeout_s: float) -> Dict[str, Any]:
     t0 = time.perf_counter()
     clean_host = str(host or "").strip().lower().rstrip(".")
-    if not is_valid_host(clean_host) or clean_host in BLOCKED_METADATA_HOSTS:
+    # Reject invalid hostnames, blocked metadata aliases/subdomains, and explicit BLOCKED_METADATA_HOSTS entries.
+    if not is_valid_host(clean_host) or clean_host in BLOCKED_METADATA_HOSTS or is_blocked_metadata_host(clean_host):
         return _probe_result(
             host, port, reachable=False, stage="policy", reason="blocked_host",
             detail="Blocked metadata or special-use host", started=t0,
@@ -121,7 +131,7 @@ def _probe_single_endpoint(host: str, port: int, timeout_s: float) -> Dict[str, 
         )
 
     try:
-        addr_info = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        addr_info = socket.getaddrinfo(clean_host, port, type=socket.SOCK_STREAM)
     except socket.gaierror:
         return _probe_result(
             host, port, reachable=False, stage="dns", reason="dns_resolution_failed",
@@ -140,8 +150,11 @@ def _probe_single_endpoint(host: str, port: int, timeout_s: float) -> Dict[str, 
         )
 
     for entry in addr_info:
+        af = entry[0]
         sockaddr = entry[4]
-        if sockaddr and is_blocked_ssrf_ip(str(sockaddr[0])):
+        resolved_ip = normalize_ip_address(str(sockaddr[0])) if sockaddr else None
+        # Fail closed on non-INET families, unparseable sockaddrs, or blocked IMDS/special-use IP ranges.
+        if af not in (socket.AF_INET, socket.AF_INET6) or resolved_ip is None or is_blocked_ssrf_ip(resolved_ip):
             return _probe_result(
                 host, port, reachable=False, stage="policy", reason="blocked_resolved_ip",
                 detail="Resolved address is in a blocked range", started=t0,
@@ -178,7 +191,8 @@ def check_endpoint_reachability(
     env: Optional[Mapping[str, str]] = None,
 ) -> Dict[str, Any]:
     """Perform bounded sub-second DNS + TCP reachability checks with zero LLM calls."""
-    bounded_timeout = max(0.02, min(float(timeout_s), 2.0))
+    raw_timeout = float(timeout_s)
+    bounded_timeout = 0.5 if math.isnan(raw_timeout) else max(0.02, min(raw_timeout, 2.0))
     targets = parse_preflight_hosts(hosts=hosts, env=env)
     if not targets:
         return {

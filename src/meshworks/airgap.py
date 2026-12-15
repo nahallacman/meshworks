@@ -12,6 +12,7 @@ Provides:
 from __future__ import annotations
 
 from contextlib import contextmanager
+import ipaddress
 import json
 from pathlib import Path
 import re
@@ -69,13 +70,15 @@ _UI_SCAN_EXTENSIONS: frozenset[str] = frozenset(
 _HTML_LIKE_EXTENSIONS: frozenset[str] = frozenset({".html", ".htm", ".svg"})
 _SKIP_DIRS: frozenset[str] = frozenset({".git", "__pycache__", "node_modules", ".pytest_cache"})
 
-# Standard XML/SVG namespace declarations are structural identifiers, not network fetches.
-_ALLOWED_XML_NS_PREFIXES: Tuple[str, ...] = (
-    "http://www.w3.org/2000/svg",
-    "http://www.w3.org/1999/xlink",
-    "http://www.w3.org/1999/xhtml",
-    "http://www.w3.org/xml/1998/namespace",
-    "http://www.w3.org/2000/xmlns/",
+# Standard XML/SVG namespace declarations (exact URIs only, never prefix matches).
+_ALLOWED_XML_NS_EXACT: frozenset[str] = frozenset(
+    {
+        "http://www.w3.org/2000/svg",
+        "http://www.w3.org/1999/xlink",
+        "http://www.w3.org/1999/xhtml",
+        "http://www.w3.org/xml/1998/namespace",
+        "http://www.w3.org/2000/xmlns",
+    }
 )
 
 _KNOWN_CDN_HOSTS: Tuple[str, ...] = (
@@ -94,14 +97,17 @@ _KNOWN_CDN_HOSTS: Tuple[str, ...] = (
     "google-analytics.com",
 )
 
-_SCHEME_URL_RE = re.compile(r"(?i)\b(?:https?|wss?)://[^\s\"'<>`()]+")
+_SCHEME_URL_RE = re.compile(r"(?i)\b(?:https?|wss?|ftps?)://[^\s\"'<>`()]+")
+_PROTO_REL_HOST_PATTERN = r"(?://(?:\[[0-9a-f:.]+\]|[a-z0-9-]+(?:\.[a-z0-9-]+)+)(?::\d+)?(?:/[^\s\"'<>`(),]*)?)"
 _PROTO_REL_URL_RE = re.compile(
-    r"""(?i)(?:(?:src|href|action|poster|data)\s*=\s*["']?|url\(\s*["']?|["'])\s*(//[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?:/[^\s"'<>`()]*)?)"""
+    rf"""(?i)(?:(?:src|srcset|imagesrcset|href|xlink:href|action|formaction|poster|data|background|ping|content)\s*=\s*["']?|url\s*[(=]\s*["']?|@import\s+(?:url\(\s*)?["']?|["'`])\s*({_PROTO_REL_HOST_PATTERN})"""
 )
+_SRCSET_ATTR_RE = re.compile(r"""(?i)\b(?:srcset|imagesrcset)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))""")
+_PROTO_REL_TOKEN_RE = re.compile(rf"(?i)^{_PROTO_REL_HOST_PATTERN}$")
 _INLINE_SCRIPT_OPEN_RE = re.compile(r"(?i)<script\b([^>]*)>")
 _SCRIPT_WITH_BODY_RE = re.compile(r"(?is)<script\b([^>]*)>(.*?)</script>")
 _INLINE_HANDLER_RE = re.compile(r"(?i)(?<=\s)(on[a-z]{2,32})\s*=")
-_JS_URI_RE = re.compile(r"(?i)(?:href|src|action)\s*=\s*[\"']?\s*javascript:")
+_JS_URI_RE = re.compile(r"(?i)(?:href|xlink:href|src|action|formaction|data)\s*=\s*[\"']?\s*javascript:")
 _PIP_REQ_NAME_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)")
 _PIP_HASH_RE = re.compile(r"--hash=(?:sha256|sha384|sha512):[0-9a-fA-F]{32,}")
 
@@ -115,7 +121,16 @@ def _normalize_host(raw_host: Any) -> str:
         text = raw_host.decode("ascii", errors="replace")
     else:
         text = str(raw_host or "")
-    return text.strip().lower().strip("[]").rstrip(".")
+    cleaned = text.strip().lower().strip("[]").rstrip(".")
+    if not cleaned:
+        return ""
+    ip_candidate = cleaned.split("%", 1)[0] if ":" in cleaned else cleaned
+    try:
+        addr = ipaddress.ip_address(ip_candidate)
+    except ValueError:
+        return cleaned
+    mapped = getattr(addr, "ipv4_mapped", None)
+    return str(mapped if mapped is not None else addr)
 
 
 def normalize_package_name(name: str) -> str:
@@ -131,10 +146,36 @@ def normalize_package_name(name: str) -> str:
 def enforce_airgap_socket_trap(
     allowed_hosts: Iterable[str] = DEFAULT_AIRGAP_ALLOWED_HOSTS,
 ) -> Iterator[None]:
-    """Trap ``socket.getaddrinfo`` and ``socket.create_connection`` to hard-fail external egress."""
+    """Trap DNS lookups and TCP/UDP socket egress to hard-fail unallowlisted external hosts."""
     allowed_norm = frozenset(_normalize_host(h) for h in allowed_hosts if _normalize_host(h))
     orig_getaddrinfo = socket.getaddrinfo
     orig_create_connection = socket.create_connection
+    orig_gethostbyname = socket.gethostbyname
+    orig_gethostbyname_ex = socket.gethostbyname_ex
+    orig_gethostbyaddr = socket.gethostbyaddr
+
+    cls_methods = ("connect", "connect_ex", "sendto", *(("sendmsg",) if hasattr(socket.socket, "sendmsg") else ()))
+    saved_cls_entries: Dict[str, Tuple[bool, Any]] = {}
+    orig_cls_callables: Dict[str, Any] = {}
+    for m_name in cls_methods:
+        in_dict = m_name in socket.socket.__dict__
+        saved_cls_entries[m_name] = (in_dict, socket.socket.__dict__.get(m_name))
+        orig_cls_callables[m_name] = getattr(socket.socket, m_name)
+
+    def _assert_host_allowed(raw_host: Any, action: str) -> None:
+        norm = _normalize_host(raw_host)
+        if not norm or norm not in allowed_norm:
+            raise AirGapViolationError(
+                f"Air-gap socket trap blocked {action} for host '{raw_host}' (allowed: {sorted(allowed_norm)})"
+            )
+
+    def _check_sock_address(sock_obj: socket.socket, address: Any, action: str) -> None:
+        family = getattr(sock_obj, "family", None)
+        # Enforce allowlist on IPv4/IPv6 network sockets while permitting local non-IP IPC sockets (e.g. AF_UNIX).
+        if family not in (socket.AF_INET, socket.AF_INET6):
+            return
+        host = address[0] if isinstance(address, tuple) and address else ""
+        _assert_host_allowed(host, action)
 
     def _guarded_getaddrinfo(
         host: Any,
@@ -147,37 +188,83 @@ def enforce_airgap_socket_trap(
         # Allow passive wildcard bind lookups only when AI_PASSIVE is set with None/empty host.
         if (host is None or host == "") and (flags & socket.AI_PASSIVE):
             return orig_getaddrinfo(host, port, family, type, proto, flags)
-        norm = _normalize_host(host)
-        if not norm or norm not in allowed_norm:
-            raise AirGapViolationError(
-                f"Air-gap socket trap blocked DNS lookup for host '{host}' (allowed: {sorted(allowed_norm)})"
-            )
+        _assert_host_allowed(host, "DNS lookup")
         return orig_getaddrinfo(host, port, family, type, proto, flags)
 
     def _guarded_create_connection(address: Tuple[Any, Any], *args: Any, **kwargs: Any) -> socket.socket:
         host = address[0] if isinstance(address, tuple) and address else ""
-        norm = _normalize_host(host)
-        if not norm or norm not in allowed_norm:
-            raise AirGapViolationError(
-                f"Air-gap socket trap blocked outbound connection to host '{host}' (allowed: {sorted(allowed_norm)})"
-            )
+        _assert_host_allowed(host, "outbound connection")
         return orig_create_connection(address, *args, **kwargs)
+
+    def _guarded_gethostbyname(hostname: Any) -> str:
+        _assert_host_allowed(hostname, "DNS gethostbyname")
+        return orig_gethostbyname(hostname)
+
+    def _guarded_gethostbyname_ex(hostname: Any) -> Tuple[str, List[str], List[str]]:
+        _assert_host_allowed(hostname, "DNS gethostbyname_ex")
+        return orig_gethostbyname_ex(hostname)
+
+    def _guarded_gethostbyaddr(ip_address: Any) -> Tuple[str, List[str], List[str]]:
+        _assert_host_allowed(ip_address, "reverse DNS gethostbyaddr")
+        return orig_gethostbyaddr(ip_address)
+
+    def _guarded_connect(self: socket.socket, address: Any) -> Any:
+        _check_sock_address(self, address, "outbound socket connect")
+        return orig_cls_callables["connect"](self, address)
+
+    def _guarded_connect_ex(self: socket.socket, address: Any) -> Any:
+        _check_sock_address(self, address, "outbound socket connect_ex")
+        return orig_cls_callables["connect_ex"](self, address)
+
+    def _guarded_sendto(self: socket.socket, *args: Any, **kwargs: Any) -> Any:
+        # socket.sendto accepts (data, address) or (data, flags, address).
+        address = kwargs.get("address") if "address" in kwargs else (args[-1] if len(args) >= 2 else None)
+        _check_sock_address(self, address, "outbound UDP sendto")
+        return orig_cls_callables["sendto"](self, *args, **kwargs)
+
+    def _guarded_sendmsg(self: socket.socket, *args: Any, **kwargs: Any) -> Any:
+        address = kwargs.get("address") if "address" in kwargs else (args[3] if len(args) >= 4 else None)
+        if address is not None:
+            _check_sock_address(self, address, "outbound sendmsg")
+        return orig_cls_callables["sendmsg"](self, *args, **kwargs)
 
     socket.getaddrinfo = _guarded_getaddrinfo  # type: ignore[assignment]
     socket.create_connection = _guarded_create_connection  # type: ignore[assignment]
+    socket.gethostbyname = _guarded_gethostbyname  # type: ignore[assignment]
+    socket.gethostbyname_ex = _guarded_gethostbyname_ex  # type: ignore[assignment]
+    socket.gethostbyaddr = _guarded_gethostbyaddr  # type: ignore[assignment]
+    setattr(socket.socket, "connect", _guarded_connect)
+    setattr(socket.socket, "connect_ex", _guarded_connect_ex)
+    setattr(socket.socket, "sendto", _guarded_sendto)
+    if "sendmsg" in orig_cls_callables:
+        setattr(socket.socket, "sendmsg", _guarded_sendmsg)
     try:
         yield
     finally:
         socket.getaddrinfo = orig_getaddrinfo  # type: ignore[assignment]
         socket.create_connection = orig_create_connection  # type: ignore[assignment]
+        socket.gethostbyname = orig_gethostbyname  # type: ignore[assignment]
+        socket.gethostbyname_ex = orig_gethostbyname_ex  # type: ignore[assignment]
+        socket.gethostbyaddr = orig_gethostbyaddr  # type: ignore[assignment]
+        for m_name, (was_in_dict, prev_val) in saved_cls_entries.items():
+            if was_in_dict:
+                setattr(socket.socket, m_name, prev_val)
+            elif m_name in socket.socket.__dict__:
+                delattr(socket.socket, m_name)
 
 
 def _is_allowed_ui_url(raw_url: str, allowed_norm: frozenset[str]) -> bool:
     low = raw_url.strip().lower()
-    if any(low.startswith(prefix) for prefix in _ALLOWED_XML_NS_PREFIXES):
+    if low.rstrip("/") in _ALLOWED_XML_NS_EXACT:
         return True
     candidate = f"https:{raw_url}" if raw_url.startswith("//") else raw_url
-    parsed = urlparse(candidate)
+    try:
+        parsed = urlparse(candidate)
+    except ValueError:
+        return False
+    # Reject userinfo ('@') and WHATWG backslash authority confusion ('\') in scanned URLs.
+    if "@" in parsed.netloc or "\\" in parsed.netloc:
+        return False
     host = _normalize_host(parsed.hostname)
     return bool(host and host in allowed_norm)
 
@@ -220,6 +307,17 @@ def scan_static_ui_bundle_for_external_urls(
                     findings.append(
                         {"path": rel_path, "line": line_no, "kind": "protocol_relative_url", "match": proto_url[:160]}
                     )
+            for match in _SRCSET_ATTR_RE.finditer(line):
+                attr_val = match.group(1) or match.group(2) or match.group(3) or ""
+                for candidate in attr_val.split(","):
+                    parts = candidate.strip().split()
+                    if not parts:
+                        continue
+                    token = parts[0].rstrip(".,;:!?\"'")
+                    if _PROTO_REL_TOKEN_RE.match(token) and not _is_allowed_ui_url(token, allowed_norm):
+                        findings.append(
+                            {"path": rel_path, "line": line_no, "kind": "protocol_relative_url", "match": token[:160]}
+                        )
             line_low = line.lower()
             for cdn_host in _KNOWN_CDN_HOSTS:
                 if cdn_host in line_low:

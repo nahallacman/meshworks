@@ -58,11 +58,11 @@ class V2ArchitectureInvariantsTests(unittest.TestCase):
         self.assertFalse((REPO_ROOT / "meshworks").exists(), "Legacy root meshworks/ directory must be deleted.")
         self.assertTrue(PKG_ROOT.is_dir(), "src/meshworks/ package directory must exist.")
         self.assertIsNone(importlib.util.find_spec("bridge"), "Top-level 'bridge' namespace must not exist.")
-        self.assertEqual(meshworks.__version__, "2.0.0")
+        self.assertTrue(meshworks.__version__.startswith("2."))
         self.assertTrue(Path(meshworks.__file__).resolve().is_relative_to(PKG_ROOT.resolve()))
 
         pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-        self.assertEqual(pyproject["project"]["version"], "2.0.0")
+        self.assertEqual(pyproject["project"]["version"], meshworks.__version__)
         self.assertEqual(pyproject["project"]["dependencies"], [])
         find_cfg = pyproject["tool"]["setuptools"]["packages"]["find"]
         self.assertEqual(find_cfg["where"], ["src"])
