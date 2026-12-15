@@ -5,7 +5,24 @@ from __future__ import annotations
 
 from collections import deque
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Set
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Set
+
+from meshworks.security import dominates_classification, extract_classification_doc
+
+
+def _is_dominated(
+    item: Any,
+    clearance_rank: Optional[int],
+    clearance_compartments: Optional[Iterable[str]],
+) -> bool:
+    """Return True only when caller clearance dominates ``item``'s classification (fail-closed)."""
+    doc = dict(item) if isinstance(item, Mapping) else item
+    ok, _ = dominates_classification(
+        extract_classification_doc(doc),
+        clearance_rank,
+        clearance_compartments,
+    )
+    return ok
 
 
 def _normalize_nodes_map(raw_nodes: Any) -> Dict[str, Dict[str, Any]]:
@@ -29,9 +46,16 @@ def get_node_slice(
     graph: Mapping[str, Any],
     *,
     depth: int = 1,
+    clearance_rank: Optional[int] = None,
+    clearance_compartments: Optional[Iterable[str]] = None,
 ) -> Dict[str, Any]:
-    """Extract a bounded N-hop neighborhood subgraph centered on ``node_id`` (default 1-hop)."""
+    """Extract a bounded N-hop neighborhood subgraph centered on ``node_id`` (fail-closed MLS)."""
     nodes_map = _normalize_nodes_map(graph.get("nodes"))
+    visible_nodes = {
+        nid: attrs
+        for nid, attrs in nodes_map.items()
+        if _is_dominated(attrs, clearance_rank, clearance_compartments)
+    }
     raw_edges: List[Dict[str, Any]] = [
         dict(e) for e in (graph.get("edges") or []) if isinstance(e, Mapping)
     ]
@@ -45,13 +69,22 @@ def get_node_slice(
                 resolved_id = candidate
                 break
 
-    if resolved_id not in nodes_map:
+    if resolved_id not in visible_nodes:
         return {
             "node_id": node_id,
             "found": False,
             "depth": hops,
             "subgraph": {"nodes": {}, "edges": []},
         }
+
+    # Retain only edges whose own classification and both endpoints are dominated by caller clearance.
+    visible_edges = [
+        edge
+        for edge in raw_edges
+        if _is_dominated(edge, clearance_rank, clearance_compartments)
+        and str(edge.get("source") or "") in visible_nodes
+        and str(edge.get("target") or "") in visible_nodes
+    ]
 
     visited: Set[str] = {resolved_id}
     frontier: deque[tuple[str, int]] = deque([(resolved_id, 0)])
@@ -62,7 +95,7 @@ def get_node_slice(
         current, dist = frontier.popleft()
         if dist >= hops:
             continue
-        for edge in raw_edges:
+        for edge in visible_edges:
             src = str(edge.get("source") or "")
             dst = str(edge.get("target") or "")
             rel = str(edge.get("relation") or edge.get("type") or "")
@@ -77,7 +110,7 @@ def get_node_slice(
                 visited.add(other)
                 frontier.append((other, dist + 1))
 
-    sub_nodes = {nid: nodes_map[nid] for nid in sorted(visited) if nid in nodes_map}
+    sub_nodes = {nid: visible_nodes[nid] for nid in sorted(visited) if nid in visible_nodes}
     return {
         "node_id": resolved_id,
         "found": True,
@@ -92,13 +125,21 @@ def get_node_slice(
 def get_project_slice(
     project_query: str,
     catalog: Mapping[str, Any],
+    *,
+    clearance_rank: Optional[int] = None,
+    clearance_compartments: Optional[Iterable[str]] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Return a compact token-thrifty project slice from a standalone catalog dictionary."""
+    """Return a compact token-thrifty project slice filtered by MLS clearance (default public (0, ()))."""
     q_low = str(project_query or "").strip().lower()
     if not q_low:
         return None
 
-    projects = [p for p in (catalog.get("projects") or []) if isinstance(p, Mapping)]
+    # Filter out non-dominated projects before matching so restricted projects never leak existence.
+    projects = [
+        p
+        for p in (catalog.get("projects") or [])
+        if isinstance(p, Mapping) and _is_dominated(p, clearance_rank, clearance_compartments)
+    ]
     proj = next(
         (
             p
@@ -139,7 +180,10 @@ def get_project_slice(
             "verification_cmd": t.get("verification_cmd", ""),
         }
         for t in (catalog.get("tasks") or [])
-        if isinstance(t, Mapping) and str(t.get("project") or "").lower() in match_keys
+        # Include only tasks matching the project whose classification is dominated by caller clearance.
+        if isinstance(t, Mapping)
+        and str(t.get("project") or "").lower() in match_keys
+        and _is_dominated(t, clearance_rank, clearance_compartments)
     ]
     mrs = [
         {
@@ -151,7 +195,10 @@ def get_project_slice(
             "web_url": m.get("web_url"),
         }
         for m in (catalog.get("mrs") or [])
-        if isinstance(m, Mapping) and str(m.get("repo") or "").lower() in match_keys
+        # Include only merge requests matching the project whose classification is dominated by caller clearance.
+        if isinstance(m, Mapping)
+        and str(m.get("repo") or "").lower() in match_keys
+        and _is_dominated(m, clearance_rank, clearance_compartments)
     ]
     return {
         "project": proj_name,

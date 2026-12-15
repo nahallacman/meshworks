@@ -211,10 +211,18 @@ def _infer_default_network_zone(provider: str, base_url: str, billing_mode: str)
 
 
 def clear_cloud_fields_on_local_override(spec: Dict[str, Any], new_prov: str, prev_prov: Any) -> None:
-    """Clear inherited cloud credentials and billing metadata when overrides switch to local/cutoff providers."""
+    """Reset inherited credentials on provider overrides and clear cloud billing/zone fields for local/cutoff tiers."""
+    if new_prov != prev_prov:
+        default_cred_env = get_provider_adapter(new_prov).default_credential_env
+        spec["credential_env"] = default_cred_env
+        if new_prov in {"ollama", "deterministic_cutoff"}:
+            spec["requires_credential"] = False
+        elif new_prov == "gemini":
+            spec["requires_credential"] = True
+        else:
+            # Preserve requires_credential when switching to openai_compatible so local/unauthenticated overrides stay valid.
+            spec["requires_credential"] = bool(spec.get("requires_credential", False))
     if new_prov != prev_prov and new_prov in {"ollama", "deterministic_cutoff"}:
-        spec["requires_credential"] = False
-        spec["credential_env"] = None
         spec["billing_mode"] = "zero_llm" if new_prov == "deterministic_cutoff" else "on_prem_free"
         spec["cost_per_request_units"] = 0.0
         spec["network_zone_requirements"] = "any" if new_prov == "deterministic_cutoff" else "workstation_local"

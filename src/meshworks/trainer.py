@@ -387,31 +387,47 @@ def recommend_tier_for_archetype(
             "node": node,
         }
 
-    # Unclassified tasks fall back to carbon_high below MLS clamp, or highest reachable local/zero-LLM tier under clamp.
+    # Unclassified tasks fall back to carbon_high only when below MLS clamp and reachable from env_zone.
     registry = load_cast_models_registry(models_config_path=models_config_path, environ=environ)
-    if not cloud_clamped:
+    carbon_high_prof = registry["tiers"].get("carbon_high")
+    # Verify MLS non-clamped rank, catalog presence, and enclave reachability before defaulting to carbon_high.
+    if (
+        not cloud_clamped
+        and carbon_high_prof is not None
+        and boundary_reachable(carbon_high_prof, env_zone=env_zone, registry=registry)
+    ):
         fb_tid = "carbon_high"
-        fb_prof = registry["tiers"][fb_tid]
+        fb_prof = carbon_high_prof
         fb_summary = (
             "Unclassified task defaulted to grounded 1x 'carbon_high' to preserve the 100% reliability floor."
         )
     else:
-        local_candidates = [
+        reachable_candidates = [
             (int(spec.get("rank", 0)), tid, spec)
             for tid, spec in registry["tiers"].items()
+            # Require enclave zone reachability and disallow external cloud tiers when MLS cloud-clamped.
             if boundary_reachable(spec, env_zone=env_zone, registry=registry)
-            and not is_external_cloud_provider(spec["provider"], spec.get("base_url"), environ=environ)
+            and (
+                not cloud_clamped
+                or not is_external_cloud_provider(spec["provider"], spec.get("base_url"), environ=environ)
+            )
         ]
-        local_candidates.sort(key=lambda item: (-item[0], item[1]))
-        if local_candidates:
-            _, fb_tid, fb_prof = local_candidates[0]
+        reachable_candidates.sort(key=lambda item: (-item[0], item[1]))
+        if reachable_candidates:
+            _, fb_tid, fb_prof = reachable_candidates[0]
         else:
             fb_tid = "zero_token_cutoff"
             fb_prof = registry["tiers"][fb_tid]
-        fb_summary = (
-            f"Unclassified rank-{rank_val} task clamped off external cloud; "
-            f"defaulted to highest reachable local tier '{fb_tid}'."
-        )
+        if cloud_clamped:
+            fb_summary = (
+                f"Unclassified rank-{rank_val} task clamped off external cloud; "
+                f"defaulted to highest reachable local tier '{fb_tid}'."
+            )
+        else:
+            fb_summary = (
+                f"Unclassified task in zone '{env_zone}' could not reach 'carbon_high'; "
+                f"defaulted to highest reachable tier '{fb_tid}'."
+            )
     fb_cost = compute_effective_request_cost(fb_prof, 1.0, registry=registry)
     return {
         "matched": False,

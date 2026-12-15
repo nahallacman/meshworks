@@ -13,18 +13,24 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+import os
 from pathlib import Path
 import re
 import sys
 from typing import Iterable, Sequence
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-_SKIP_DIRS = frozenset({".git", "__pycache__", ".pytest_cache", ".venv", "venv", "dist", "build"})
+_SKIP_DIRS = frozenset({".git", "__pycache__", ".pytest_cache", ".venv", "venv", "dist", "build", "node_modules"})
+_MAX_SCAN_FILE_BYTES = 10 * 1024 * 1024
 
-# Candidate RFC-3986 scheme://authority... tokens in text files.
-_URI_CANDIDATE_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"'<>`()\[\]{}]+")
+# Bounded scheme length prevents catastrophic backtracking on malformed inputs; allow ()[]{} in userinfo.
+_URI_CANDIDATE_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}://[^\s\"'<>`]+")
+_PROTO_REL_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9+.-]:)(?<![/])//[^\s\"'<>`/@]+@[^\s\"'<>`]+")
+_SCP_CANDIDATE_RE = re.compile(
+    r"(?<![:/\w])([^\s\"'<>`/@]+@[A-Za-z0-9._\[\]-]+:(?![0-9]+(?:[/\s\"'<>`]|$))[^\s\"'<>`]+)"
+)
 _SSH_SCHEMES = frozenset({"ssh", "git+ssh"})
 _TRAILING_PUNCT = ".,;:!?)]}"
 
@@ -54,18 +60,30 @@ def _redact_authority(scheme: str, netloc: str, path: str) -> str:
     else:
         safe_host = "<malformed-authority>"
     suffix = path if path else ""
-    return f"{scheme}://[REDACTED]@{safe_host}{suffix}"
+    prefix = f"{scheme}://" if scheme else "//"
+    return f"{prefix}[REDACTED]@{safe_host}{suffix}"
 
 
 def check_url_for_credentials(raw_url: str) -> tuple[bool, str, str]:
-    """Return ``(is_violation, reason, redacted_url)`` for a single candidate URL."""
+    """Return ``(is_violation, reason, redacted_url)`` for a single candidate URL or SCP remote."""
     cleaned = _clean_candidate(raw_url)
-    scheme_prefix = cleaned.split("://", 1)[0].lower()
+    is_proto_rel = cleaned.startswith("//") and "://" not in cleaned
+    if "://" not in cleaned and not is_proto_rel:
+        if "@" in cleaned and ":" in cleaned.rsplit("@", 1)[1]:
+            userinfo, host_and_path = cleaned.rsplit("@", 1)
+            # Flag SCP-style <user>:<pass>@<host>:<repo-path> (including %3a/%3A) while permitting <user>@<host>:<repo-path>.
+            if ":" in userinfo or ":" in unquote(userinfo):
+                return True, "embedded_scp_credentials", f"[REDACTED]@{host_and_path}"
+        return False, "", ""
+
+    scheme_prefix = "" if is_proto_rel else cleaned.split("://", 1)[0].lower()
     try:
         parsed = urlsplit(cleaned)
     except ValueError:
-        if "@" in cleaned.split("://", 1)[1].split("/", 1)[0]:
-            return True, "malformed_url_with_userinfo", f"{scheme_prefix}://[REDACTED]"
+        authority = cleaned[2:].split("/", 1)[0] if is_proto_rel else cleaned.split("://", 1)[1].split("/", 1)[0]
+        if "@" in authority:
+            redacted_prefix = "//" if is_proto_rel else f"{scheme_prefix}://"
+            return True, "malformed_url_with_userinfo", f"{redacted_prefix}[REDACTED]"
         return False, "", ""
 
     scheme = parsed.scheme.lower()
@@ -90,19 +108,20 @@ def check_url_for_credentials(raw_url: str) -> tuple[bool, str, str]:
         return False, "", ""
 
     userinfo, _ = netloc.rsplit("@", 1)
+    decoded_userinfo = unquote(userinfo)
     redacted = _redact_authority(scheme, netloc, parsed.path)
 
     if scheme in _SSH_SCHEMES:
         # Passwordless key-based SSH (e.g., ssh://git@github.com/org/repo.git) is valid;
-        # embedded passwords or empty userinfo must fail closed.
+        # embedded plaintext or percent-encoded passwords (%3a/%3A) and empty userinfo fail closed.
         if not userinfo:
             return True, "empty_ssh_userinfo", redacted
-        if ":" in userinfo or parsed.password is not None:
+        if ":" in userinfo or ":" in decoded_userinfo or parsed.password is not None:
             return True, "embedded_ssh_password", redacted
         return False, "", ""
 
-    # Non-SSH schemes (http, https, git, git+https, git+http, ftp, etc.) must never embed userinfo.
-    if ":" in userinfo or parsed.password is not None:
+    # Non-SSH schemes (http, https, git, protocol-relative //, etc.) must never embed userinfo.
+    if ":" in userinfo or ":" in decoded_userinfo or parsed.password is not None:
         return True, "embedded_url_credentials", redacted
     return True, "embedded_url_userinfo", redacted
 
@@ -112,10 +131,12 @@ def scan_text_for_credential_urls(
     *,
     display_path: str = "<input>",
 ) -> list[CredentialUrlFinding]:
-    """Scan multi-line text for RFC-3986 URLs containing embedded credentials or userinfo."""
+    """Scan multi-line text for RFC-3986, protocol-relative, and SCP credential URLs."""
     findings: list[CredentialUrlFinding] = []
     for line_no, line in enumerate(text.splitlines(), start=1):
+        covered_spans: list[tuple[int, int]] = []
         for match in _URI_CANDIDATE_RE.finditer(line):
+            covered_spans.append(match.span())
             candidate = match.group(0)
             is_bad, reason, redacted = check_url_for_credentials(candidate)
             if is_bad:
@@ -129,34 +150,100 @@ def scan_text_for_credential_urls(
                         reason=reason,
                     )
                 )
+        for match in _PROTO_REL_CANDIDATE_RE.finditer(line):
+            if any(start <= match.start() and match.end() <= end for start, end in covered_spans):
+                continue
+            covered_spans.append(match.span())
+            candidate = match.group(0)
+            is_bad, reason, redacted = check_url_for_credentials(candidate)
+            if is_bad:
+                findings.append(
+                    CredentialUrlFinding(
+                        path=display_path,
+                        line_number=line_no,
+                        scheme="protocol-relative",
+                        redacted_url=redacted,
+                        reason=reason,
+                    )
+                )
+        for match in _SCP_CANDIDATE_RE.finditer(line):
+            if any(start <= match.start() and match.end() <= end for start, end in covered_spans):
+                continue
+            candidate = match.group(1)
+            is_bad, reason, redacted = check_url_for_credentials(candidate)
+            if is_bad:
+                findings.append(
+                    CredentialUrlFinding(
+                        path=display_path,
+                        line_number=line_no,
+                        scheme="scp-ssh",
+                        redacted_url=redacted,
+                        reason=reason,
+                    )
+                )
     return findings
 
 
 def _iter_repo_files(root: Path) -> Iterable[Path]:
-    for path in sorted(root.rglob("*")):
-        if not path.is_file():
-            continue
-        rel_parts = path.relative_to(root).parts
-        if any(part in _SKIP_DIRS for part in rel_parts):
-            continue
-        yield path
+    root_resolved = root.resolve()
+    collected: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(root_resolved, topdown=True, followlinks=False):
+        # Prune skipped and symlinked directories in-place so os.walk never traverses .venv or node_modules.
+        dirnames[:] = sorted(
+            d
+            for d in dirnames
+            if d not in _SKIP_DIRS
+            and not d.endswith(".egg-info")
+            and not (Path(dirpath) / d).is_symlink()
+        )
+        for fname in sorted(filenames):
+            candidate = Path(dirpath) / fname
+            if candidate.is_symlink() or not candidate.is_file():
+                continue
+            try:
+                resolved = candidate.resolve()
+            except OSError:
+                continue
+            if not resolved.is_relative_to(root_resolved):
+                continue
+            collected.append(candidate)
+    return sorted(collected)
 
 
 def _is_likely_text(raw: bytes) -> bool:
     return b"\x00" not in raw
 
 
-def scan_files(paths: Sequence[Path], *, root: Path = REPO_ROOT) -> list[CredentialUrlFinding]:
-    """Scan explicit file paths for RFC-3986 credential URLs (skipping binary/missing files)."""
+def scan_files(
+    paths: Sequence[Path],
+    *,
+    root: Path = REPO_ROOT,
+    max_bytes: int = _MAX_SCAN_FILE_BYTES,
+) -> list[CredentialUrlFinding]:
+    """Scan explicit file paths for credential URLs (skipping symlinks, escapes, oversized, and binary files)."""
     findings: list[CredentialUrlFinding] = []
+    root_resolved = root.resolve()
+    limit = max(1, int(max_bytes))
     for path in paths:
-        if not path.is_file():
-            continue
-        raw = path.read_bytes()
-        if not _is_likely_text(raw):
+        if path.is_symlink() or not path.is_file():
             continue
         try:
-            display_path = path.resolve().relative_to(root.resolve()).as_posix()
+            resolved = path.resolve()
+        except OSError:
+            continue
+        if not resolved.is_relative_to(root_resolved):
+            continue
+        try:
+            if resolved.stat().st_size > limit:
+                continue
+            with open(resolved, "rb") as handle:
+                raw = handle.read(limit + 1)
+        except OSError:
+            continue
+        if len(raw) > limit or not _is_likely_text(raw):
+            continue
+        try:
+            display_path = resolved.relative_to(root_resolved).as_posix()
         except ValueError:
             display_path = path.as_posix()
         text = raw.decode("utf-8", errors="replace")

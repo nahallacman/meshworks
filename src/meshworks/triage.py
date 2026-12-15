@@ -22,7 +22,11 @@ from meshworks.decision_tree import (
 from meshworks.models import resolve_external_brain_data_dir
 from meshworks.preflight import check_endpoint_reachability, parse_preflight_hosts
 from meshworks.prompt_packer import build_tailored_cast_harness
-from meshworks.security import is_valid_host
+from meshworks.security import (
+    dominates_classification,
+    extract_classification_doc,
+    is_valid_host,
+)
 
 
 _STOPWORDS = frozenset(
@@ -265,6 +269,16 @@ def resolve_incident_triage(
             bundle_dir=predumped_bundle_dir,
             allow_builtin_fallback=True,
         )
+        # Fail closed when caller clearance does not dominate the selected pre-dumped anchor.
+        anchor_ok, _ = dominates_classification(
+            extract_classification_doc(anchor),
+            clearance_rank,
+            clearance_compartments,
+        )
+        if not anchor_ok:
+            raise PermissionError(
+                "Triage MLS airlock denied: caller clearance does not dominate pre-dumped skill anchor"
+            )
         return {
             "query": query,
             "status": "resolved",
@@ -284,7 +298,17 @@ def resolve_incident_triage(
 
     q_low = (query or "").lower()
     tokens = set(re.findall(r"[a-z0-9_-]+", q_low))
-    brain_skills = _load_brain_manifest_skills(brain_manifest_path)
+    raw_brain_skills = _load_brain_manifest_skills(brain_manifest_path)
+    # Filter synced Brain skills via Bell-LaPadula dominance before dynamic playbook synthesis or metadata enrichment.
+    brain_skills = {
+        sid: item
+        for sid, item in raw_brain_skills.items()
+        if dominates_classification(
+            extract_classification_doc(item),
+            clearance_rank,
+            clearance_compartments,
+        )[0]
+    }
     candidates = [*_BUILTIN_PLAYBOOKS, *_build_dynamic_skill_playbooks(brain_skills)]
 
     best_pb: Optional[Dict[str, Any]] = None

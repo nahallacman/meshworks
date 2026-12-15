@@ -123,16 +123,23 @@ except ImportError:
                         continue
                     source_tier = str(entry.get("source") or "company")
                     node_id = f"skill:{sid}"
-                    self.add_node(
-                        node_id,
-                        label=str(entry.get("name") or sid),
-                        kind="skill",
-                        domain="processes_workflows",
-                        source=source_tier,
-                        version=str(entry.get("version") or "1.0.0"),
-                        category=str(entry.get("category") or ""),
-                        summary=str(entry.get("description") or ""),
-                    )
+                    node_attrs: Dict[str, Any] = {
+                        "label": str(entry.get("name") or sid),
+                        "kind": "skill",
+                        "domain": "processes_workflows",
+                        "source": source_tier,
+                        "version": str(entry.get("version") or "1.0.0"),
+                        "category": str(entry.get("category") or ""),
+                        "summary": str(entry.get("description") or ""),
+                    }
+                    # Preserve explicit MLS classification labels so downstream graph slicing enforces Bell-LaPadula.
+                    if "classification" in entry:
+                        node_attrs["classification"] = entry["classification"]
+                    if "classification_rank" in entry:
+                        node_attrs["classification_rank"] = entry["classification_rank"]
+                    if "compartments" in entry:
+                        node_attrs["compartments"] = entry["compartments"]
+                    self.add_node(node_id, **node_attrs)
                     parent_id = tiers.get(source_tier, tiers["company"])[0]
                     self.add_edge(parent_id, node_id, "owns_skill")
                     loaded += 1

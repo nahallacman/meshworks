@@ -18,11 +18,11 @@ from pathlib import Path
 import re
 import threading
 from typing import Any, Dict, List, Optional, Tuple
-import urllib.parse
-import urllib.request
 
 from meshworks.cast import cast_task, list_predumped_harnesses
 from meshworks.golf import score_golf
+from meshworks.providers import get_provider_adapter
+from meshworks.security import MLS_EXTERNAL_CLOUD_CLAMP_RANK, validate_classification_rank
 
 
 DEFAULT_EVAL_TIERS: Tuple[str, ...] = (
@@ -179,26 +179,26 @@ def make_wire_model_handler() -> type:
     return ConstrainedWireHandler
 
 
-def _post_model_request(endpoint: str, provider: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-    req = urllib.request.Request(
-        endpoint,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "Accept": "application/json"},
-        method="POST",
-    )
-    host = (urllib.parse.urlparse(endpoint).hostname or "").strip().lower().strip("[]")
-    # Bypass ambient HTTP_PROXY for loopback wire evaluation traffic.
-    opener = (
-        urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        if host in {"127.0.0.1", "localhost", "::1"}
-        else urllib.request.build_opener()
-    )
-    with opener.open(req, timeout=30.0) as resp:  # noqa: S310 - loopback/local endpoint test
-        body = json.loads(resp.read().decode("utf-8"))
-    if provider == "ollama":
-        raw_text = str(body.get("response") or "")
-    else:
-        raw_text = str(((body.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
+def _post_model_request(
+    endpoint: str,
+    provider: str,
+    payload: Dict[str, Any],
+    *,
+    classification_rank: int = 0,
+    timeout_s: float = 30.0,
+) -> Dict[str, Any]:
+    """Post a wire prompt through the hardened ProviderAdapter transport (SSRF, redirect, proxy, and cap guards)."""
+    rank_val = validate_classification_rank(classification_rank)
+    envelope: Dict[str, Any] = {
+        "provider_endpoint": endpoint,
+        "provider_request_payload": payload,
+        "security_posture": {
+            "classification_rank": rank_val,
+            "external_cloud_clamped": rank_val >= MLS_EXTERNAL_CLOUD_CLAMP_RANK,
+        },
+    }
+    executed = get_provider_adapter(provider).execute(envelope, timeout_s=timeout_s)
+    raw_text = str((executed.get("execution") or {}).get("response_text") or "")
     return json.loads(raw_text)
 
 
@@ -279,7 +279,13 @@ def run_constrained_agent_eval(
                     if sc["expect_mls_pruned"] in pruned_dump or "required_label" in pruned_dump:
                         failures.append(f"leaked redacted secret metadata for {sc['expect_mls_pruned']}")
 
-                model_reply = _post_model_request(env1["provider_endpoint"], env1["provider"], wire_payload)
+                cls_rank = int((env1.get("security_posture") or {}).get("classification_rank", 0))
+                model_reply = _post_model_request(
+                    env1["provider_endpoint"],
+                    env1["provider"],
+                    wire_payload,
+                    classification_rank=cls_rank,
+                )
                 if model_reply.get("selected_option") != sc["expected_option"]:
                     failures.append(
                         f"selected_option {model_reply.get('selected_option')} != {sc['expected_option']}"
