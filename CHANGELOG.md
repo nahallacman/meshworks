@@ -1,5 +1,13 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
 # Changelog
+
+## 2.1.0 (2026-12-17)
+
+### Features
+
+* **cost:** port TASK-113 direct-cost breakeven and pointer handoff to v2.0.1 a280a74
+
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 
 All notable changes to **Meshworks** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
