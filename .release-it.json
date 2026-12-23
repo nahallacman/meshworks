@@ -1,0 +1,52 @@
+{
+  "$schema": "https://unpkg.com/release-it@20/schema/release-it.json",
+  "npm": {
+    "publish": false
+  },
+  "git": {
+    "commitMessage": "chore(release): v${version}",
+    "tagName": "v${version}",
+    "tagAnnotation": "Release v${version}",
+    "requireBranch": false,
+    "requireCommits": true
+  },
+  "gitlab": {
+    "release": true,
+    "releaseName": "Release v${version}",
+    "useIdsForUrls": true,
+    "tokenRef": "GITLAB_TOKEN",
+    "certificateAuthorityFileRef": "CI_SERVER_TLS_CA_FILE"
+  },
+  "plugins": {
+    "@release-it/bumper": {
+      "in": {
+        "file": "pyproject.toml",
+        "type": "text/toml",
+        "path": "project.version"
+      },
+      "out": [
+        {
+          "file": "pyproject.toml",
+          "type": "text/toml",
+          "path": "project.version"
+        }
+      ]
+    },
+    "@release-it/conventional-changelog": {
+      "preset": "conventionalcommits",
+      "infile": "CHANGELOG.md",
+      "header": "<!-- SPDX-License-Identifier: Apache-2.0 -->\n# Changelog\n\nAll notable changes to **Meshworks (`meshworks`)** are documented in this file.\nThis project adheres to [Semantic Versioning](https://semver.org/) and [Conventional Commits](https://www.conventionalcommits.org/).\n",
+      "context": {
+        "host": "https://github.com",
+        "owner": "nahallacman",
+        "repository": "meshworks",
+        "repoUrl": "https://github.com/nahallacman/meshworks",
+        "linkCompare": true,
+        "linkReferences": true
+      }
+    }
+  },
+  "hooks": {
+    "after:bump": "python3 scripts/sync_release_version.py ${version}"
+  }
+}

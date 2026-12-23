@@ -18,6 +18,7 @@ from meshworks.model_catalog import (
     is_zone_reachable,
     normalize_per_request_fields,
     resolve_external_brain_data_dir,
+    resolve_external_omnibus_data_dir,
     resolve_predumped_bundle_path,
 )
 from meshworks.providers import (
@@ -435,6 +436,7 @@ __all__ = [
     "normalize_per_request_fields",
     "resolve_cast_model_profile",
     "resolve_external_brain_data_dir",
+    "resolve_external_omnibus_data_dir",
     "resolve_predumped_bundle_path",
     "resolve_profile_dict",
 ]

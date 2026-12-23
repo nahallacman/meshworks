@@ -44,6 +44,10 @@ from meshworks.security import (
     validate_classification_rank,
     validate_endpoint_url,
 )
+from meshworks.skillspector_gate import (
+    DEFAULT_MAX_RISK_SCORE,
+    verify_bundle_skillspector_receipt,
+)
 
 
 CAST_ENVELOPE_SCHEMA = "meshworks-cast-envelope/v2"
@@ -96,6 +100,10 @@ def cast_task(
     observed: Optional[str] = None,
     parameters: Optional[Dict[str, str]] = None,
     env_zone: Optional[str] = None,
+    require_skillspector_receipt: bool = False,
+    skillspector_max_risk_score: int = DEFAULT_MAX_RISK_SCORE,
+    skillspector_fail_on_caution: bool = False,
+    skillspector_require_digest_match: bool = False,
 ) -> Dict[str, Any]:
     """Cast a target-only task into a zero-Brain configurable multi-tier execution envelope."""
     safe_target = validate_cast_target(target)
@@ -179,6 +187,35 @@ def cast_task(
             )
         eff_task_rank = max(eff_task_rank, int(anchor_norm["rank"]))
         task_compartments = task_compartments | frozenset(anchor_norm["compartments"])
+
+    # Enforce advisory/strict SkillSpector receipt gate after structural Bell-LaPadula MLS checks.
+    selected_skill_id = (
+        str((routed_tree.get("context_pack") or {}).get("id") or "")
+        if routed_tree is not None
+        else str((anchor or {}).get("skill_id") or "")
+    )
+    selected_source_tier = (
+        str((routed_tree.get("context_pack") or {}).get("source_tier") or "")
+        if routed_tree is not None
+        else str((anchor or {}).get("source_tier") or "")
+    )
+    try:
+        skillspector_result = verify_bundle_skillspector_receipt(
+            resolved_bundle_dir,
+            skill_id=selected_skill_id or None,
+            source_tier=selected_source_tier or None,
+            classification_rank=eff_task_rank,
+            max_risk_score=skillspector_max_risk_score,
+            fail_on_caution=skillspector_fail_on_caution,
+            require_digest_match=skillspector_require_digest_match,
+            require_receipt=require_skillspector_receipt,
+        )
+    except ValueError as exc:
+        raise PermissionError(f"SkillSpector bundle gate blocked: {exc}") from exc
+    if not skillspector_result["allowed"]:
+        raise PermissionError(
+            "SkillSpector bundle gate blocked: " + "; ".join(skillspector_result["blocking_reasons"])
+        )
 
     profile = resolve_cast_model_profile(
         model_tier=eff_requested_tier,
@@ -317,6 +354,7 @@ def cast_task(
                 profile["provider"], profile.get("base_url"), environ=environ
             ),
             "allowed_providers": sorted(allowed_providers) if allowed_providers is not None else None,
+            "skillspector_verification": skillspector_result,
         },
         "golf_score": golf,
         "summary": grounded_summary,

@@ -301,23 +301,25 @@ def is_zone_reachable(raw_req: Any, env_zone: str = "workstation") -> bool:
     return bool(reqs) and all(req in allowed_reqs for req in reqs)
 
 
-def resolve_external_brain_data_dir(environ: Optional[Mapping[str, str]] = None) -> Path:
-    """Resolve Central Brain's external runtime data directory without importing Brain modules."""
+def resolve_external_omnibus_data_dir(environ: Optional[Mapping[str, str]] = None) -> Path:
+    """Resolve Omnibus's external runtime data directory (falling back to legacy BRAIN_* env vars)."""
     env_map = environ if environ is not None else os.environ
-    sandbox_fallback = Path(__file__).resolve().parents[2] / ".brain_sandbox" / "data"
-    raw_data = str(env_map.get("BRAIN_DATA_DIR") or "").strip()
+    sandbox_fallback = Path(__file__).resolve().parents[2] / ".omnibus_sandbox" / "data"
+    raw_data = str(env_map.get("OMNIBUS_DATA_DIR") or env_map.get("BRAIN_DATA_DIR") or "").strip()
     if raw_data:
         return Path(raw_data)
 
-    raw_home = str(env_map.get("BRAIN_HOME") or "").strip()
+    raw_home = str(env_map.get("OMNIBUS_HOME") or env_map.get("BRAIN_HOME") or "").strip()
     if raw_home:
         home_dir = Path(raw_home)
     else:
         user_home = get_platform_adapter().user_home_dir(environ)
-        # Keep explicit caller environ sandboxes isolated from host ~/.brain when home keys are omitted.
+        # Keep explicit caller environ sandboxes isolated from host home dirs when home keys are omitted.
         if user_home is None:
             return sandbox_fallback
-        home_dir = user_home / ".brain"
+        omnibus_dir = user_home / ".omnibus"
+        brain_dir = user_home / ".brain"
+        home_dir = omnibus_dir if (omnibus_dir.is_dir() or not brain_dir.is_dir()) else brain_dir
 
     cfg_file = home_dir / "config.json"
     if cfg_file.is_file():
@@ -330,15 +332,20 @@ def resolve_external_brain_data_dir(environ: Optional[Mapping[str, str]] = None)
     return home_dir / "data"
 
 
+def resolve_external_brain_data_dir(environ: Optional[Mapping[str, str]] = None) -> Path:
+    """Backwards-compatible alias delegating to ``resolve_external_omnibus_data_dir``."""
+    return resolve_external_omnibus_data_dir(environ)
+
+
 def resolve_predumped_bundle_path(
     bundle_dir: Optional[Path] = None,
     environ: Optional[Mapping[str, str]] = None,
 ) -> Path:
-    """Resolve standalone pre-dumped bundle directory via explicit path, env, or ``BRAIN_HOME``."""
+    """Resolve standalone pre-dumped bundle directory via explicit path, env, or ``OMNIBUS_HOME``."""
     if bundle_dir is not None:
         return Path(bundle_dir)
     env_map = environ if environ is not None else os.environ
     env_dir = str(env_map.get("MESHWORKS_PREDUMP_DIR") or "").strip()
     if env_dir:
         return Path(env_dir)
-    return resolve_external_brain_data_dir(environ) / "predumped_bundle"
+    return resolve_external_omnibus_data_dir(environ) / "predumped_bundle"

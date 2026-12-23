@@ -68,7 +68,7 @@ def _validate_header_secret(secret: str) -> str:
 def _build_pinned_handlers(
     ep_host: str,
     resolved_addrs: List[Any],
-    ssl_ctx: Optional[ssl.SSLContext],
+    ssl_ctx: ssl.SSLContext,
 ) -> List[Any]:
     """Build urllib HTTP/HTTPS handlers pinned to validated IPs to prevent DNS-rebinding TOCTOU."""
     target_host = ep_host.strip().lower().strip("[]").rstrip(".")
@@ -112,10 +112,7 @@ def _build_pinned_handlers(
         def https_open(self, req: urllib.request.Request) -> Any:
             return self.do_open(_PinnedHTTPSConn, req, context=self._context)
 
-    handlers: List[Any] = [_PinnedHTTPHandler()]
-    if ssl_ctx is not None:
-        handlers.append(_PinnedHTTPSHandler(context=ssl_ctx))
-    return handlers
+    return [_PinnedHTTPHandler(), _PinnedHTTPSHandler(context=ssl_ctx)]
 
 
 def build_cast_ssl_context(
@@ -123,18 +120,17 @@ def build_cast_ssl_context(
     env_map: Optional[Mapping[str, str]] = None,
 ) -> ssl.SSLContext:
     """Create a strict TLS SSLContext honoring explicit ``ca_bundle`` or ``SSL_CERT_FILE``."""
+    ctx = ssl.create_default_context()
     env = env_map if env_map is not None else os.environ
     if ca_bundle is not None:
         cand_path = Path(ca_bundle)
         if not cand_path.is_file():
             raise FileNotFoundError(f"CA bundle file not found: {cand_path}")
-        ctx = ssl.create_default_context(cafile=str(cand_path))
+        ctx.load_verify_locations(cafile=str(cand_path))
     else:
         env_ca = str(env.get("SSL_CERT_FILE") or "").strip()
         if env_ca and Path(env_ca).is_file():
-            ctx = ssl.create_default_context(cafile=env_ca)
-        else:
-            ctx = ssl.create_default_context()
+            ctx.load_verify_locations(cafile=env_ca)
     ctx.verify_mode = ssl.CERT_REQUIRED
     ctx.check_hostname = True
     return ctx
@@ -247,11 +243,7 @@ class ProviderAdapter(ABC):
             raise PermissionError(
                 "Refusing to send provider credentials over plaintext HTTP to a non-loopback resolved IP"
             )
-        ssl_ctx = (
-            build_cast_ssl_context(ca_bundle=ca_bundle, env_map=env_map)
-            if parsed_ep.scheme.lower() == "https"
-            else None
-        )
+        ssl_ctx = build_cast_ssl_context(ca_bundle=ca_bundle, env_map=env_map)
         handlers: List[Any] = [
             *_build_pinned_handlers(ep_host, resolved_addrs, ssl_ctx),
             _NoRedirectHandler(),

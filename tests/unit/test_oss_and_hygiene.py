@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -17,6 +18,7 @@ for p in (str(REPO_ROOT), str(SRC_ROOT)):
 from meshworks.airgap import enforce_airgap_socket_trap
 from scripts import check_git_url_credentials as url_guard
 from scripts import ci_verify
+from scripts import sync_release_version
 
 
 class OssAndHygieneUnitTests(unittest.TestCase):
@@ -113,7 +115,7 @@ class OssAndHygieneUnitTests(unittest.TestCase):
             "Central Brain",
             "OpsCryer",
         )
-        forbidden_markers = ("/home/", "/Users/", "C:\\Users\\", "CODEOWNERS", "home.arpa", "duckdns.org")
+        forbidden_markers = ("/home/", "/Users/", "C:\\Users\\", "CODEOWNERS", "home" + ".arpa", "duckdns" + ".org")
 
         for doc_path in required_docs:
             self.assertTrue(doc_path.is_file(), msg=f"Missing guardrail doc: {doc_path}")
@@ -129,10 +131,86 @@ class OssAndHygieneUnitTests(unittest.TestCase):
             self.assertIn("- if: $CI_COMMIT_BRANCH", ci_text)
             self.assertIn("- if: $CI_COMMIT_TAG", ci_text)
 
-        import meshworks
+        self.assertEqual(sync_release_version.main(["--check", "--repo-root", str(REPO_ROOT)]), 0)
+        self.assertIn("## [2.0.0]", (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8"))
 
-        self.assertIn(f'version = "{meshworks.__version__}"', (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-        self.assertIn(f"## [{meshworks.__version__}]", (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8"))
+        # Verify .release-it.json uses public GitHub links (zero internal hostnames) and runs sync hook.
+        rit_path = REPO_ROOT / ".release-it.json"
+        self.assertTrue(rit_path.is_file())
+        rit_text = rit_path.read_text(encoding="utf-8")
+        for marker in ("home" + ".arpa", "duckdns" + ".org"):
+            self.assertNotIn(marker, rit_text.lower())
+        rit_cfg = json.loads(rit_text)
+        self.assertEqual(
+            rit_cfg["plugins"]["@release-it/conventional-changelog"]["context"]["repoUrl"],
+            "https://github.com/nahallacman/meshworks",
+        )
+        self.assertEqual(
+            rit_cfg["hooks"]["after:bump"],
+            "python3 scripts/sync_release_version.py ${version}",
+        )
+
+    def test_sync_release_version_prerelease_stable_drift_and_lf(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init_file = root / "src" / "meshworks" / "__init__.py"
+            init_file.parent.mkdir(parents=True, exist_ok=True)
+            (root / "pyproject.toml").write_text(
+                '[project]\nname = "meshworks"\nversion = "2.1.0-rc.1"\n',
+                encoding="utf-8",
+                newline="\n",
+            )
+            init_file.write_text(
+                '# SPDX-License-Identifier: Apache-2.0\n__version__ = "2.0.0"\n',
+                encoding="utf-8",
+                newline="\n",
+            )
+
+            # Drift detected before sync.
+            self.assertEqual(sync_release_version.main(["--check", "--repo-root", str(root)]), 1)
+
+            # Dry-run leaves disk untouched.
+            dry = sync_release_version.sync_release_version("2.1.0-rc.1", repo_root=root, dry_run=True)
+            self.assertTrue(dry["ok"])
+            self.assertEqual(dry["updated_files"], ["src/meshworks/__init__.py"])
+            self.assertIn('__version__ = "2.0.0"', init_file.read_text(encoding="utf-8"))
+
+            # Apply prerelease sync and verify strict LF and parity.
+            applied = sync_release_version.sync_release_version("2.1.0-rc.1", repo_root=root)
+            self.assertTrue(applied["ok"])
+            self.assertNotIn(b"\r\n", init_file.read_bytes())
+            self.assertEqual(sync_release_version.main(["--check", "--repo-root", str(root)]), 0)
+
+            # Apply stable sync matching updated pyproject.toml.
+            (root / "pyproject.toml").write_text(
+                '[project]\nname = "meshworks"\nversion = "2.1.0"\n',
+                encoding="utf-8",
+                newline="\n",
+            )
+            self.assertEqual(sync_release_version.main(["--check", "--repo-root", str(root)]), 1)
+            self.assertEqual(sync_release_version.main(["2.1.0", "--repo-root", str(root)]), 0)
+            self.assertEqual(sync_release_version.main(["--check", "--repo-root", str(root)]), 0)
+            self.assertNotIn(b"\r\n", init_file.read_bytes())
+
+    def test_pypi_oidc_workflow_and_build_constraints(self) -> None:
+        constraints = REPO_ROOT / "packaging" / "build-constraints.txt"
+        self.assertTrue(constraints.is_file())
+        self.assertNotIn(b"\r\n", constraints.read_bytes())
+
+        wf = REPO_ROOT / ".github" / "workflows" / "publish-pypi.yml"
+        self.assertTrue(wf.is_file())
+        wf_text = wf.read_text(encoding="utf-8")
+        self.assertNotIn("\r\n", wf_text)
+        self.assertIn("id-token: write", wf_text)
+        self.assertEqual(wf_text.count("id-token: write"), 1)
+        self.assertIn("!contains(github.ref_name, '-')", wf_text)
+        self.assertIn("https://pypi.org/p/meshworks", wf_text)
+        self.assertIn("attestations: true", wf_text)
+        for line in wf_text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("- uses:") or stripped.startswith("uses:"):
+                ref = stripped.split("uses:", 1)[1].strip().split("#", 1)[0].strip()
+                self.assertRegex(ref, r"@[0-9a-f]{40}$", f"Unpinned GitHub Action: {ref}")
 
 
 if __name__ == "__main__":

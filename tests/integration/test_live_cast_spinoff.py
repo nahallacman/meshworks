@@ -194,7 +194,9 @@ class LiveCastSpinOffIntegrationTests(unittest.TestCase):
                 _build_synthetic_bundle(bundle_dir, base_url)
                 _write_lf(home / "config.json", json.dumps({"data_dir": str(custom_data)}))
 
-                with patch.dict(os.environ, {"BRAIN_HOME": str(home)}, clear=False):
+                with patch.dict(os.environ, {"OMNIBUS_HOME": "", "OMNIBUS_DATA_DIR": "", "BRAIN_HOME": str(home)}, clear=False):
+                    self.assertEqual(resolve_external_brain_data_dir(), custom_data)
+                with patch.dict(os.environ, {"OMNIBUS_HOME": str(home), "BRAIN_HOME": ""}, clear=False):
                     self.assertEqual(resolve_external_brain_data_dir(), custom_data)
                     self.assertEqual(resolve_predumped_bundle_path(), bundle_dir)
                     # Verify explicit sandboxed environ without home keys stays isolated from host ~/.brain.

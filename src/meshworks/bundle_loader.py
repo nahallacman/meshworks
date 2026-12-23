@@ -14,6 +14,12 @@ from meshworks.security import (
     read_bounded_json_file,
     resolve_within_bundle,
 )
+from meshworks.skillspector_gate import (
+    ADVISORY_BOUNDARY_NOTICE,
+    DEFAULT_MAX_RISK_SCORE,
+    SKILLSPECTOR_VERIFICATION_SCHEMA,
+    verify_bundle_skillspector_receipt,
+)
 
 
 BUILTIN_FALLBACK_ANCHOR: Dict[str, Any] = {
@@ -87,6 +93,27 @@ def list_predumped_harnesses(bundle_dir: Optional[Path] = None) -> Dict[str, Any
     manifest = _read_json(manifest_path)
     skills = manifest.get("skills") if isinstance(manifest.get("skills"), list) else []
     model_listing = list_cast_model_profiles(bundle_dir=root)
+    try:
+        sp_status = verify_bundle_skillspector_receipt(root, manifest=manifest, require_receipt=False)
+    except ValueError as exc:
+        sp_status = {
+            "schema_version": SKILLSPECTOR_VERIFICATION_SCHEMA,
+            "scanner": "nvidia-skillspector",
+            "status": "blocked_invalid_receipt",
+            "allowed": False,
+            "local_only_verified": False,
+            "mls_egress_clamped": False,
+            "guarantees_zero_exfiltration": False,
+            "advisory_defense_in_depth_only": True,
+            "advisory_notice": ADVISORY_BOUNDARY_NOTICE,
+            "max_score_observed": None,
+            "max_risk_score": DEFAULT_MAX_RISK_SCORE,
+            "skills_verified": [],
+            "digest_verified": False,
+            "blocking_reasons": [str(exc)],
+            "warnings": [],
+            "receipt_source": "error",
+        }
     return {
         "available": True,
         "schema_version": str(manifest.get("schema_version") or "brain-predumped-bundle/v1"),
@@ -107,6 +134,7 @@ def list_predumped_harnesses(bundle_dir: Optional[Path] = None) -> Dict[str, Any
         "context_packs": sorted(((tree_doc or {}).get("context_packs") or {}).keys()),
         "default_cast_tier": model_listing["default_tier"],
         "available_cast_tiers": [tier["tier_id"] for tier in model_listing["tiers"]],
+        "skillspector_verification": sp_status,
         "skills": [
             {
                 "id": item.get("id"),
