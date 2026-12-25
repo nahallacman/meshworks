@@ -7,6 +7,7 @@ import ast
 from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import socket
 import sys
@@ -95,6 +96,19 @@ class _LocalMockProviderServer:
 
 class SecurityAuditWave2Tests(unittest.TestCase):
     """Adversarial regression tests for Wave 2 security findings and verified defenses."""
+
+    def setUp(self) -> None:
+        tmp_home = TemporaryDirectory(prefix="mw-test-home-")
+        self.addCleanup(tmp_home.cleanup)
+        env_patch = patch.dict(
+            os.environ,
+            {"OMNIBUS_HOME": str(Path(tmp_home.name) / "home"), "BRAIN_HOME": str(Path(tmp_home.name) / "home")},
+            clear=False,
+        )
+        env_patch.start()
+        for key in ("OMNIBUS_DATA_DIR", "BRAIN_DATA_DIR", "OMNIBUS_TIERS_DIR", "MESHWORKS_PREDUMP_DIR", "MESHWORKS_ALLOWED_HOST_SUFFIXES"):
+            os.environ.pop(key, None)
+        self.addCleanup(env_patch.stop)
 
     def test_airgap_socket_trap_blocks_direct_connect_udp_ipv6_and_legacy_dns(self) -> None:
         orig_connect = getattr(socket.socket, "connect")

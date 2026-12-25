@@ -28,7 +28,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     """Run the ``meshworks-cast`` command-line interface."""
     from meshworks.cast import cast_task, execute_cast, spin_off_tasks
 
-    parser = argparse.ArgumentParser(description="Meshworks zero-Brain configurable cast harness")
+    parser = argparse.ArgumentParser(description="Meshworks standalone Omnibus-independent configurable cast harness")
     parser.add_argument("--target", default=None, help="Target workload or resource identifier to bind into cast")
     parser.add_argument("--skill", default=None, help="Optional explicit skill ID from predumped bundle")
     parser.add_argument("--query", default=None, help="Optional operational query to select skill harness")
@@ -105,7 +105,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0 if batch["failed_count"] == 0 else 1
 
     if not args.target:
-        print(json.dumps(list_predumped_harnesses(bundle_dir=args.bundle_dir), indent=2))
+        parser.print_help()
         return 2
 
     envelope = cast_task(target=args.target, skill_id=args.skill, query=args.query, **common_kwargs)

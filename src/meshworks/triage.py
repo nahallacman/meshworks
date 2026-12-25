@@ -2,7 +2,7 @@
 """Meshworks Triage & Grounded Policy Router.
 
 Translates natural language queries into verified playbooks and commands,
-enriched dynamically from Brain's synced skills manifest or offline predumped bundles.
+enriched dynamically from Omnibus's synced skills manifest or offline predumped bundles.
 """
 
 from __future__ import annotations
@@ -85,8 +85,8 @@ _BUILTIN_PLAYBOOKS: List[Dict[str, Any]] = [
         "skill_id": "skill-sync",
         "keywords": ["skill", "skills", "sync", "drift", "manifest", "watcher", "precedence"],
         "commands": [
-            "python -m brain_engine.cli skills sync",
-            "python -m brain_engine.cli skills watch status",
+            "omnibus skills sync",
+            "omnibus kg status",
         ],
         "summary": "Re-sync three-tier skills manifest and check upstream watcher status.",
     },
@@ -125,7 +125,7 @@ def _score_playbook(query_low: str, tokens: set[str], keywords: List[str]) -> in
 
 
 def _build_dynamic_skill_playbooks(brain_skills: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Synthesize deterministic triage playbooks for synced Brain skills beyond the built-ins."""
+    """Synthesize deterministic triage playbooks for synced Omnibus skills beyond the built-ins."""
     builtin_skill_ids = {pb["skill_id"] for pb in _BUILTIN_PLAYBOOKS}
     dynamic: List[Dict[str, Any]] = []
     for skill_id in sorted(brain_skills):
@@ -153,8 +153,8 @@ def _build_dynamic_skill_playbooks(brain_skills: Dict[str, Dict[str, Any]]) -> L
                 "playbook": f"skill-{skill_id}",
                 "skill_id": skill_id,
                 "keywords": keywords,
-                "commands": ["python -m brain_engine.cli skills status"],
-                "summary": str(item.get("description") or f"Synced Brain skill {skill_id}"),
+                "commands": ["omnibus kg status"],
+                "summary": str(item.get("description") or f"Synced Omnibus skill {skill_id}"),
             }
         )
     return dynamic
@@ -188,7 +188,7 @@ def resolve_incident_triage(
     clearance_rank: int = 0,
     clearance_compartments: Optional[Iterable[str]] = None,
 ) -> Dict[str, Any]:
-    """Resolve a natural language query against verified playbooks and Brain skills."""
+    """Resolve a natural language query against verified playbooks and Omnibus skills."""
     del execute
     preflight_report: Optional[Dict[str, Any]] = None
     if enable_live_probes:
@@ -299,7 +299,7 @@ def resolve_incident_triage(
     q_low = (query or "").lower()
     tokens = set(re.findall(r"[a-z0-9_-]+", q_low))
     raw_brain_skills = _load_brain_manifest_skills(brain_manifest_path)
-    # Filter synced Brain skills via Bell-LaPadula dominance before dynamic playbook synthesis or metadata enrichment.
+    # Filter synced Omnibus skills via Bell-LaPadula dominance before dynamic playbook synthesis or metadata enrichment.
     brain_skills = {
         sid: item
         for sid, item in raw_brain_skills.items()
@@ -360,7 +360,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "--skills-mode",
         default="central_brain",
         choices=["central_brain", "predumped"],
-        help="Skill context source: central_brain (default) or predumped offline bundle",
+        help="Skill context source: central_brain (Omnibus default) or predumped offline bundle",
     )
     parser.add_argument("--predumped-dir", type=Path, default=None, help="Override path to predumped_bundle directory")
     parser.add_argument("--rank", type=int, default=0, help="Caller MLS clearance rank (default: 0 public)")

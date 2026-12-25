@@ -226,6 +226,16 @@ def main() -> int:
         "BRAIN_DATA_DIR",
         "MESHWORKS_PREDUMP_DIR",
         "MESHWORKS_ALLOWED_HOST_SUFFIXES",
+        "MESHWORKS_LOCAL_LLM_URL",
+        "OMNIBUS_LOCAL_LLM_URL",
+        "MESHWORKS_LOCAL_LLM_MODEL",
+        "OMNIBUS_LOCAL_LLM_MODEL",
+        "MESHWORKS_ALLOWED_PRIVATE_LLM_HOSTS",
+        "OMNIBUS_ALLOWED_PRIVATE_LLM_HOSTS",
+        "MESHWORKS_LOCAL_LLM_TOKEN_ENV",
+        "OMNIBUS_LOCAL_LLM_TOKEN_ENV",
+        "MESHWORKS_LOCAL_LLM_CA_FILE",
+        "OMNIBUS_LOCAL_LLM_CA_FILE",
         "NO_PROXY",
         "no_proxy",
     )
@@ -233,7 +243,22 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="meshworks-ci-home-") as tmp_root_str:
         os.environ["OMNIBUS_HOME"] = str(Path(tmp_root_str) / "home")
         os.environ["BRAIN_HOME"] = str(Path(tmp_root_str) / "home")
-        for key in ("OMNIBUS_DATA_DIR", "BRAIN_DATA_DIR", "MESHWORKS_PREDUMP_DIR", "MESHWORKS_ALLOWED_HOST_SUFFIXES"):
+        for key in (
+            "OMNIBUS_DATA_DIR",
+            "BRAIN_DATA_DIR",
+            "MESHWORKS_PREDUMP_DIR",
+            "MESHWORKS_ALLOWED_HOST_SUFFIXES",
+            "MESHWORKS_LOCAL_LLM_URL",
+            "OMNIBUS_LOCAL_LLM_URL",
+            "MESHWORKS_LOCAL_LLM_MODEL",
+            "OMNIBUS_LOCAL_LLM_MODEL",
+            "MESHWORKS_ALLOWED_PRIVATE_LLM_HOSTS",
+            "OMNIBUS_ALLOWED_PRIVATE_LLM_HOSTS",
+            "MESHWORKS_LOCAL_LLM_TOKEN_ENV",
+            "OMNIBUS_LOCAL_LLM_TOKEN_ENV",
+            "MESHWORKS_LOCAL_LLM_CA_FILE",
+            "OMNIBUS_LOCAL_LLM_CA_FILE",
+        ):
             os.environ.pop(key, None)
         os.environ["NO_PROXY"] = "127.0.0.1,localhost"
         os.environ["no_proxy"] = "127.0.0.1,localhost"

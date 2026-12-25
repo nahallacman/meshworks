@@ -6,8 +6,10 @@ from __future__ import annotations
 from contextlib import redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -48,6 +50,17 @@ class EscalationGraphTests(unittest.TestCase):
     """Verify air-gap-first fail-up, fail-closed MLS/secret clamps, overrides, and exports."""
 
     def setUp(self) -> None:
+        tmp_home = tempfile.TemporaryDirectory(prefix="mw-test-home-")
+        self.addCleanup(tmp_home.cleanup)
+        env_patch = mock.patch.dict(
+            os.environ,
+            {"OMNIBUS_HOME": str(Path(tmp_home.name) / "home"), "BRAIN_HOME": str(Path(tmp_home.name) / "home")},
+            clear=False,
+        )
+        env_patch.start()
+        for key in ("OMNIBUS_DATA_DIR", "BRAIN_DATA_DIR", "OMNIBUS_TIERS_DIR", "MESHWORKS_PREDUMP_DIR", "MESHWORKS_ALLOWED_HOST_SUFFIXES"):
+            os.environ.pop(key, None)
+        self.addCleanup(env_patch.stop)
         trap = enforce_airgap_socket_trap()
         trap.__enter__()
         self.addCleanup(trap.__exit__, None, None, None)

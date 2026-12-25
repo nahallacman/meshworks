@@ -166,6 +166,13 @@ class CastAndPromptPackerUnitTests(unittest.TestCase):
             self.assertEqual(cli_payload["target"], "svc/opscryer")
             self.assertEqual(cli_payload["schema_version"], "meshworks-cast-envelope/v2")
 
+            no_arg_buf = io.StringIO()
+            with contextlib.redirect_stdout(no_arg_buf):
+                rc_empty = cast_main([])
+            self.assertEqual(rc_empty, 2)
+            self.assertIn("--target", no_arg_buf.getvalue())
+            self.assertIn("--list-models", no_arg_buf.getvalue())
+
     def test_rejects_unsafe_target_strings(self) -> None:
         with tempfile.TemporaryDirectory(prefix="meshworks-unsafe-") as tmp:
             bundle_dir = Path(tmp) / "bundle"

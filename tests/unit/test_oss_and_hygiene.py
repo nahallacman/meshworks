@@ -196,11 +196,22 @@ class OssAndHygieneUnitTests(unittest.TestCase):
         constraints = REPO_ROOT / "packaging" / "build-constraints.txt"
         self.assertTrue(constraints.is_file())
         self.assertNotIn(b"\r\n", constraints.read_bytes())
+        pin_lines = [
+            ln.strip()
+            for ln in constraints.read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.strip().startswith("#")
+        ]
+        self.assertGreaterEqual(len(pin_lines), 2)
+        for pin in pin_lines:
+            self.assertRegex(pin, r"^[A-Za-z0-9._-]+==[A-Za-z0-9._-]+$", f"Unpinned constraint: {pin}")
 
         wf = REPO_ROOT / ".github" / "workflows" / "publish-pypi.yml"
         self.assertTrue(wf.is_file())
         wf_text = wf.read_text(encoding="utf-8")
         self.assertNotIn("\r\n", wf_text)
+        self.assertIn("workflow_dispatch:", wf_text)
+        self.assertIn("persist-credentials: false", wf_text)
+        self.assertIn("PIP_CONSTRAINT", wf_text)
         self.assertIn("id-token: write", wf_text)
         self.assertEqual(wf_text.count("id-token: write"), 1)
         self.assertIn("!contains(github.ref_name, '-')", wf_text)

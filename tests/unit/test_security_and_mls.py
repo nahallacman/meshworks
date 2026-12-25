@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
 import socket
 import sys
@@ -181,6 +182,17 @@ class SecurityAndMlsUnitTests(unittest.TestCase):
     """Verify MLS airlock, anti-oracle redaction, SSRF/IMDS blocks, and symlink/traversal containment."""
 
     def setUp(self) -> None:
+        tmp_home = TemporaryDirectory(prefix="mw-test-home-")
+        self.addCleanup(tmp_home.cleanup)
+        env_patch = patch.dict(
+            os.environ,
+            {"OMNIBUS_HOME": str(Path(tmp_home.name) / "home"), "BRAIN_HOME": str(Path(tmp_home.name) / "home")},
+            clear=False,
+        )
+        env_patch.start()
+        for key in ("OMNIBUS_DATA_DIR", "BRAIN_DATA_DIR", "OMNIBUS_TIERS_DIR", "MESHWORKS_PREDUMP_DIR", "MESHWORKS_ALLOWED_HOST_SUFFIXES"):
+            os.environ.pop(key, None)
+        self.addCleanup(env_patch.stop)
         trap = enforce_airgap_socket_trap()
         trap.__enter__()
         self.addCleanup(trap.__exit__, None, None, None)

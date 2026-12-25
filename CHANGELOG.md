@@ -4,6 +4,14 @@
 All notable changes to **Meshworks** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [2.2.0] - 2026-12-25
+
+### Added
+- **Tiered Decision Cascade, Local Action Router & Delegation Guard:** Added pure-stdlib `meshworks.decision_cascade`, `meshworks.local_action_router`, `meshworks.local_action_executors`, `meshworks.delegation_guard`, `meshworks.delegation_policy`, `meshworks.task_cast`, `meshworks.nl_lexicon`, `meshworks.npu_probe`, and `meshworks.path_guards` (zero runtime dependencies).
+
+### Changed
+- **PyPI-First Onboarding & CLI Polish:** Updated `README.md` to PyPI-first installation, aligned `meshworks.triage` hints to `omnibus` CLI commands, added zero-arg help output on `meshworks-cast`, and isolated `~/.omnibus` in unit tests.
+
 ## [2.1.0] - 2026-12-22
 
 ### Added

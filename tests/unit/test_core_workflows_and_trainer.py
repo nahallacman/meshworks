@@ -6,10 +6,12 @@ from __future__ import annotations
 from contextlib import redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 SRC_ROOT = Path(__file__).resolve().parents[2] / "src"
 if str(SRC_ROOT) not in sys.path:
@@ -45,6 +47,17 @@ class CoreWorkflowsAndTrainerUnitTests(unittest.TestCase):
     """Verify golf, graph, slicer, triage, workflow, CLI entrypoints, and 6-gate archetype trainer."""
 
     def setUp(self) -> None:
+        tmp_home = TemporaryDirectory(prefix="mw-test-home-")
+        self.addCleanup(tmp_home.cleanup)
+        env_patch = patch.dict(
+            os.environ,
+            {"OMNIBUS_HOME": str(Path(tmp_home.name) / "home"), "BRAIN_HOME": str(Path(tmp_home.name) / "home")},
+            clear=False,
+        )
+        env_patch.start()
+        for key in ("OMNIBUS_DATA_DIR", "BRAIN_DATA_DIR", "OMNIBUS_TIERS_DIR", "MESHWORKS_PREDUMP_DIR", "MESHWORKS_ALLOWED_HOST_SUFFIXES"):
+            os.environ.pop(key, None)
+        self.addCleanup(env_patch.stop)
         trap = enforce_airgap_socket_trap()
         trap.__enter__()
         self.addCleanup(trap.__exit__, None, None, None)
@@ -255,6 +268,12 @@ class CoreWorkflowsAndTrainerUnitTests(unittest.TestCase):
             scrub = resolve_incident_triage("run zfs pool scrub", brain_manifest_path=manifest_path)
             self.assertEqual(scrub["playbook"], "skill-zfs-pool-scrub")
             self.assertEqual(scrub["matched_skill_id"], "zfs-pool-scrub")
+            self.assertNotIn("brain_engine.cli", " ".join(scrub["commands"]))
+
+            sync_pb = resolve_incident_triage("skill sync drift", brain_manifest_path=manifest_path)
+            self.assertEqual(sync_pb["playbook"], "brain-skill-sync-drift")
+            self.assertIn("omnibus skills sync", sync_pb["commands"])
+            self.assertNotIn("brain_engine.cli", " ".join(sync_pb["commands"]))
 
             kg = KnowledgeGraph()
             kg.load_from_brain_manifest(manifest_path)
